@@ -1,0 +1,75 @@
+"""Loopback test bridge to the real Rust actor. Never bundled or used by the app."""
+import atexit
+import http.server
+import json
+from pathlib import Path
+import subprocess
+import signal
+import sys
+import threading
+import tempfile
+
+root = Path(__file__).resolve().parent.parent
+subprocess.run(['cargo', 'build', '-p', 'notes-core', '--example', 'test_driver', '--locked'], cwd=root, check=True)
+folder = tempfile.TemporaryDirectory(prefix='suishouji-ui-')
+exe = root / 'target/debug/examples/test_driver'
+lock = threading.Lock()
+driver = None
+
+def start():
+    global driver
+    driver = subprocess.Popen([str(exe), str(Path(folder.name) / 'notes.db')], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+def stop():
+    if driver and driver.poll() is None:
+        driver.terminate()
+        driver.wait(timeout=5)
+
+start()
+atexit.register(stop)
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != '/__test/health':
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'ready')
+
+    def do_POST(self):
+        if self.path not in ['/__test/data', '/__test/control']:
+            self.send_error(404)
+            return
+        try:
+            length = int(self.headers.get('Content-Length', '0'))
+            if length > 10_000_000:
+                self.send_error(413)
+                return
+            value = json.loads(self.rfile.read(length))
+            with lock:
+                if self.path == '/__test/control' and value.get('control') in ['reset', 'restart']:
+                    stop()
+                    if value['control'] == 'reset':
+                        for file in Path(folder.name).glob('notes.db*'):
+                            file.unlink()
+                    start()
+                    result = {'ok': True, 'value': None}
+                else:
+                    driver.stdin.write(json.dumps(value, ensure_ascii=False) + '\n')
+                    driver.stdin.flush()
+                    result = json.loads(driver.stdout.readline())
+            body = json.dumps(result, ensure_ascii=False).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except Exception as error:
+            self.send_error(500, str(error))
+
+    def log_message(self, *_):
+        pass
+
+http.server.ThreadingHTTPServer(('127.0.0.1', 1421), Handler).serve_forever()

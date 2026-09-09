@@ -1,0 +1,16 @@
+import { readdir, copyFile, mkdir, readFile, writeFile, stat } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+const folder = 'target/x86_64-pc-windows-msvc/release/bundle/nsis';
+const config = JSON.parse(await readFile('src-tauri/tauri.conf.json', 'utf8'));
+const expected = `${config.productName}_${config.version}_x64-setup.exe`;
+const installers = (await readdir(folder)).filter(name => name === expected);
+if (installers.length !== 1) throw new Error(`Expected one x64 installer in ${folder}, found ${installers.length}`);
+await mkdir('artifacts', { recursive: true });
+const filename = `jotmori_${config.version}_x64-setup.exe`;
+const dest = `artifacts/${filename}`;
+await copyFile(`${folder}/${installers[0]}`, dest);
+const hash = createHash('sha256').update(await readFile(dest)).digest('hex');
+const bytes = (await stat(dest)).size;
+await writeFile(`${dest}.sha256`, `${hash}  ${filename}\n`);
+console.log(`${dest}: ${bytes} bytes (${(bytes / 1_000_000).toFixed(2)} MB), SHA256 ${hash}`);
+if (bytes > 20_000_000) throw new Error('Installer exceeds the initial 20 MB size target; investigate before release.');

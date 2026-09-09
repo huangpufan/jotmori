@@ -1,0 +1,11 @@
+[workspace]
+members = ["crates/notes-core", "src-tauri"]
+default-members = ["crates/notes-core"]
+resolver = "2"
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

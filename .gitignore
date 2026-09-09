@@ -1,0 +1,21 @@
+node_modules/
+dist/
+target/
+.test-data/
+playwright-report/
+test-results/
+src-tauri/gen/
+*.db
+*.db-shm
+*.db-wal
+.tools/
+__pycache__/
+*.pyc
+
+# Only screenshots containing synthetic test notes are suitable for publication.
+artifacts/*
+!artifacts/light.png
+!artifacts/dark.png
+!artifacts/history.png
+!artifacts/settings-dark.png
+!artifacts/minimum-size.png
