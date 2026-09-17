@@ -22,11 +22,13 @@ fn saved_body_cursor_and_settings_survive_reopening() {
     let boot = request(&mut store, json!({"type":"bootstrap"}));
     let id = boot["active"]["id"].as_str().unwrap();
     assert_eq!(boot["notes"][0]["title"], "未命名");
+    assert_eq!(boot["settings"]["autostart"], false);
     store.save(id, "明天的想法\n中文粘贴 📝", 1, 3, 5).unwrap();
     snap(&mut store, id, 1);
     store.set_setting("theme", "dark").unwrap();
     store.set_setting("shortcut", "Ctrl+Shift+J").unwrap();
     store.set_setting("pinned", "true").unwrap();
+    store.set_setting("autostart", "true").unwrap();
     store
         .set_geometry(&Geometry {
             x: -1700,
@@ -43,6 +45,7 @@ fn saved_body_cursor_and_settings_survive_reopening() {
     assert_eq!(boot["active"]["selection_end"], 5);
     assert_eq!(boot["settings"]["theme"], "dark");
     assert_eq!(boot["settings"]["pinned"], true);
+    assert_eq!(boot["settings"]["autostart"], true);
     assert_eq!(boot["settings"]["shortcut"], "Ctrl+Shift+J");
     assert_eq!(reopened.geometry().unwrap().unwrap().x, -1700);
     assert_eq!(

@@ -12,6 +12,7 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager, State, WebviewWindow,
 };
+use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 type Result<T> = std::result::Result<T, String>;
@@ -31,12 +32,15 @@ struct Config {
     shortcut: String,
     registered: Option<Shortcut>,
     shortcut_error: Option<String>,
+    autostart: bool,
+    autostart_error: Option<String>,
 }
 #[derive(Serialize)]
 struct DesktopInfo {
     pinned: bool,
     shortcut: String,
     shortcut_error: Option<String>,
+    autostart_error: Option<String>,
     data_path: String,
 }
 fn window(app: &AppHandle) -> Result<WebviewWindow> {
@@ -58,6 +62,7 @@ fn desktop_info(state: State<'_, Desktop>) -> Result<DesktopInfo> {
         pinned: c.pinned,
         shortcut: c.shortcut.clone(),
         shortcut_error: c.shortcut_error.clone(),
+        autostart_error: c.autostart_error.clone(),
         data_path: state.data_path.clone(),
     })
 }
@@ -124,6 +129,42 @@ async fn set_shortcut(app: AppHandle, state: State<'_, Desktop>, value: String) 
     c.registered = Some(next);
     c.shortcut = value.clone();
     c.shortcut_error = None;
+    Ok(value)
+}
+fn apply_autostart(app: &AppHandle, enable: bool) -> Result<()> {
+    let manager = app.autolaunch();
+    let current = manager
+        .is_enabled()
+        .map_err(|e| format!("无法读取开机启动状态：{e}"))?;
+    if current == enable {
+        return Ok(());
+    }
+    if enable {
+        manager
+            .enable()
+            .map_err(|e| format!("无法启用开机启动：{e}"))
+    } else {
+        manager
+            .disable()
+            .map_err(|e| format!("无法关闭开机启动：{e}"))
+    }
+}
+#[tauri::command]
+async fn set_autostart(app: AppHandle, state: State<'_, Desktop>, value: bool) -> Result<bool> {
+    let _guard = state.settings_lock.lock().await;
+    let old = state.config.lock().map_err(err)?.autostart;
+    apply_autostart(&app, value)?;
+    if let Err(e) = state
+        .db
+        .call(move |s| s.set_setting("autostart", if value { "true" } else { "false" }))
+        .await
+    {
+        let _ = apply_autostart(&app, old);
+        return Err(e);
+    }
+    let mut c = state.config.lock().map_err(err)?;
+    c.autostart = value;
+    c.autostart_error = None;
     Ok(value)
 }
 #[derive(serde::Deserialize)]
@@ -275,6 +316,10 @@ fn geometry_changed(app: &AppHandle) {
 }
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Err(e) = show(app) {
                 report(app, e);
@@ -322,6 +367,7 @@ pub fn run() {
                     theme: "system".into(),
                     shortcut: "Ctrl+Alt+N".into(),
                     pinned: false,
+                    autostart: false,
                     active_id: String::new(),
                 },
                 None,
@@ -345,6 +391,7 @@ pub fn run() {
                 },
                 Err(_) => (None, Some("保存的快捷键格式无效，请在设置中更换。".into())),
             };
+            let autostart_error = apply_autostart(app.handle(), settings.autostart).err();
             app.manage(Desktop {
                 db,
                 config: Mutex::new(Config {
@@ -352,6 +399,8 @@ pub fn run() {
                     shortcut: settings.shortcut,
                     registered,
                     shortcut_error,
+                    autostart: settings.autostart,
+                    autostart_error,
                 }),
                 settings_lock: tauri::async_runtime::Mutex::new(()),
                 pin_menu,
@@ -425,6 +474,7 @@ pub fn run() {
             desktop_info,
             set_pinned,
             set_shortcut,
+            set_autostart,
             window_action
         ])
         .build(tauri::generate_context!())

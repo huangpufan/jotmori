@@ -77,7 +77,7 @@ export class App {
       dialog.addEventListener('click', event => { if (event.target === dialog) { const r = dialog.getBoundingClientRect(); if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close(); } });
       dialog.addEventListener('close', () => { if (!this.busy && !this.panel.open && !this.menu.open) this.focusEditor(); });
     }
-    $('#drag').onpointerdown = event => { if (event.button === 0) void this.bridge.window('drag').catch(e => this.notice(String(e))); };
+    this.bindWindowDrag();
     this.textarea.addEventListener('beforeinput', event => {
       const e = event as InputEvent;
       if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') { event.preventDefault(); this.undo(e.inputType === 'historyRedo'); return; }
@@ -137,6 +137,7 @@ export class App {
       this.activate(boot.active);
       this.info = await this.bridge.info(); this.updatePin(this.info.pinned);
       if (this.info.shortcut_error) this.notice(this.info.shortcut_error);
+      if (this.info.autostart_error) this.notice(this.info.autostart_error);
       $('#loading').hidden = true; this.textarea.disabled = false;
     } catch (e) { $('#loading span').textContent = '暂时无法打开便签'; $('#boot-retry').hidden = false; this.notice(String(e)); }
     finally { this.finishOperation(); }
@@ -347,6 +348,7 @@ export class App {
     if (!this.settings || this.busy) return;
     this.openPanel('settings', '设置', `<div class="settings-content">
       <fieldset><legend>外观</legend><div class="theme-options"><label><input type="radio" name="theme" value="system"/>跟随系统</label><label><input type="radio" name="theme" value="light"/>浅色</label><label><input type="radio" name="theme" value="dark"/>深色</label></div></fieldset>
+      <fieldset><legend>启动</legend><label class="check-option"><input id="autostart" type="checkbox"/>开机时自动启动</label><p class="help">登录 Windows 后打开随手记，窗口会出现在上次的位置。</p></fieldset>
       <form id="shortcut-form"><label class="setting-label" for="shortcut-input">全局呼出快捷键</label><div class="shortcut-field"><input id="shortcut-input" aria-describedby="shortcut-help" autocomplete="off" spellcheck="false"/><button class="secondary" type="submit">应用</button></div><p id="shortcut-help" class="help">输入组合，例如 Ctrl+Alt+N。再次按下会隐藏已聚焦的便签。</p><p id="shortcut-result" class="help" role="status"></p></form>
       <div class="setting-info"><h2>留在这台电脑上</h2><p>所有便签与版本只保存在本机，无需联网。</p><span class="setting-label">数据位置</span><code id="data-path"></code></div>
       <div class="setting-info"><h2>使用小提示</h2><p>关闭窗口会隐藏到托盘。右键托盘图标可打开、置顶或退出。</p><p>Ctrl+Z 撤销 · Ctrl+Y 或 Ctrl+Shift+Z 重做<br/>Ctrl+N 新建 · Ctrl+P 查找便签</p></div>
@@ -358,6 +360,18 @@ export class App {
       try { await this.bridge.data({ type: 'set_theme', theme: input.value as Settings['theme'] }); this.settings!.theme = input.value as Settings['theme']; this.applyTheme(); }
       catch (e) { ($(`input[name="theme"][value="${old}"]`) as HTMLInputElement).checked = true; throw e; }
     });
+    const autostart = $('#autostart') as HTMLInputElement;
+    autostart.checked = this.settings.autostart;
+    autostart.onchange = () => {
+      const value = autostart.checked;
+      void this.perform(async () => {
+        try {
+          await this.bridge.autostart(value);
+          this.settings!.autostart = value;
+          if (this.info) this.info.autostart_error = null;
+        } catch (e) { autostart.checked = !value; throw e; }
+      });
+    };
     ($('#shortcut-input') as HTMLInputElement).value = this.info?.shortcut || this.settings.shortcut;
     $('#data-path').textContent = this.info?.data_path || '本地应用数据目录';
     $('#shortcut-form').onsubmit = e => {
@@ -370,6 +384,52 @@ export class App {
         } catch (error) { $('#shortcut-result').textContent = String(error).replace(/^Error: /, ''); }
       });
     };
+  }
+  private bindWindowDrag() {
+    const threshold = 5;
+    document.addEventListener('pointerdown', event => {
+      if (event.button !== 0 || this.isEditingSurface(event.target)) return;
+      const originX = event.clientX;
+      const originY = event.clientY;
+      const needsMove = this.isControl(event.target);
+      let dragged = false;
+      let moved = false;
+      const beginDrag = () => {
+        if (dragged) return;
+        dragged = true;
+        void this.bridge.window('drag').catch(e => this.notice(String(e)));
+      };
+      if (!needsMove) beginDrag();
+      const onMove = (next: PointerEvent) => {
+        if (Math.hypot(next.clientX - originX, next.clientY - originY) < threshold) return;
+        moved = true;
+        if (needsMove) beginDrag();
+      };
+      const onClick = (click: MouseEvent) => {
+        if (moved) { click.preventDefault(); click.stopPropagation(); }
+      };
+      const finish = () => {
+        window.removeEventListener('pointermove', onMove, true);
+        window.removeEventListener('pointerup', finish, true);
+        window.removeEventListener('pointercancel', finish, true);
+        window.setTimeout(() => window.removeEventListener('click', onClick, true), 0);
+      };
+      window.addEventListener('pointermove', onMove, true);
+      window.addEventListener('pointerup', finish, true);
+      window.addEventListener('pointercancel', finish, true);
+      window.addEventListener('click', onClick, true);
+    });
+  }
+  private isEditingSurface(target: EventTarget | null) {
+    const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+    if (!el || el.closest('#data-path')) return !!el;
+    const field = el.closest('textarea, input, select, [contenteditable="true"]');
+    if (!(field instanceof HTMLInputElement)) return !!field;
+    return !['button', 'checkbox', 'radio', 'submit', 'reset', 'file', 'range', 'color'].includes(field.type);
+  }
+  private isControl(target: EventTarget | null) {
+    const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+    return !!el?.closest('button, a, label, summary, [role="button"], input, select, textarea');
   }
   private updatePin(pinned: boolean) {
     if (this.settings) this.settings.pinned = pinned;

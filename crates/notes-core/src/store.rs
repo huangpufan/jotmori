@@ -48,6 +48,7 @@ pub struct Settings {
     pub theme: String,
     pub shortcut: String,
     pub pinned: bool,
+    pub autostart: bool,
     pub active_id: String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -386,6 +387,7 @@ impl Store {
             theme: self.setting("theme")?.unwrap_or("system".into()),
             shortcut: self.setting("shortcut")?.unwrap_or("Ctrl+Alt+N".into()),
             pinned: self.setting("pinned")?.as_deref() == Some("true"),
+            autostart: self.setting("autostart")?.as_deref() == Some("true"),
             active_id: self.setting("active_id")?.unwrap_or_default(),
         })
     }

@@ -7,6 +7,7 @@ export const bridge: Bridge = {
   info: () => invoke('desktop_info'),
   pin: value => invoke('set_pinned', { value }),
   shortcut: value => invoke('set_shortcut', { value }),
+  autostart: value => invoke('set_autostart', { value }),
   window: action => invoke('window_action', { action }),
   listen: (event, handler) => listen(event, event => handler(event.payload)),
 };

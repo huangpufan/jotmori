@@ -2,7 +2,7 @@
 import { App } from '../src/app';
 import type { Bridge, Request } from '../src/types';
 const handlers = new Map<string, ((payload: unknown) => void)[]>();
-const state = { hidden: false, quit: false, pinned: false, shortcut: 'Ctrl+Alt+N', requests: [] as Request[],
+const state = { hidden: false, quit: false, pinned: false, autostart: false, shortcut: 'Ctrl+Alt+N', requests: [] as Request[], actions: [] as string[],
   emit(event: string, payload?: unknown) { if (event === 'focus-editor') state.hidden = false; handlers.get(event)?.forEach(fn => fn(payload)); },
 };
 Object.assign(window, { __test: state });
@@ -12,13 +12,14 @@ const bridge: Bridge = {
     const response = await fetch('/__test/data', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) });
     const result = await response.json(); if (!result.ok) throw new Error(result.error); return result.value;
   },
-  info: async () => ({ pinned: state.pinned, shortcut: state.shortcut, shortcut_error: null, data_path: '测试专用临时目录 / notes.db' }),
+  info: async () => ({ pinned: state.pinned, shortcut: state.shortcut, shortcut_error: null, autostart_error: null, data_path: '测试专用临时目录 / notes.db' }),
   pin: async value => { state.pinned = value; state.emit('pinned-changed', value); return value; },
   shortcut: async value => {
     if (value === 'Ctrl+Alt+X') throw new Error('这个快捷键已被占用。原有快捷键仍然保留。');
     state.shortcut = value; return value;
   },
-  window: async action => { if (action === 'hide') state.hidden = true; if (action === 'quit') state.quit = true; if (action === 'show') state.emit('focus-editor'); },
+  autostart: async value => { state.autostart = value; return value; },
+  window: async action => { state.actions.push(action); if (action === 'hide') state.hidden = true; if (action === 'quit') state.quit = true; if (action === 'show') state.emit('focus-editor'); },
   listen: async (event, handler) => { handlers.set(event, [...handlers.get(event) || [], handler]); return () => handlers.set(event, (handlers.get(event) || []).filter(fn => fn !== handler)); },
 };
 new App(bridge);

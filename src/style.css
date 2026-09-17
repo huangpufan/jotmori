@@ -95,6 +95,8 @@ legend, .setting-label { display: block; padding: 0; font-size: 12px; font-weigh
 .theme-options label:has(input:checked) { background: var(--tint); color: var(--blue); }
 .theme-options label:has(input:focus-visible) { outline: 2px solid var(--blue); }
 .theme-options input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.check-option { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+.check-option input { accent-color: var(--blue); }
 .shortcut-field { display: flex; align-items: center; gap: 8px; }
 .shortcut-field input { min-width: 0; width: 100%; border: 1px solid var(--line); background: var(--paper); font-size: 13px; border-radius: 5px; padding: 8px 10px; }
 .help, .setting-info p { font-size: 11px; line-height: 1.8; color: var(--muted); margin: 8px 0; }

@@ -25,8 +25,9 @@ Windows x64 安装包：[下载 v0.1.0 预览版](https://github.com/huangpufan/
 
 这是未签名的预览版，Windows 可能显示发布者未知。已在 Windows 11 安装启动并检查原生界面，完整实机验收仍在补齐；详见 [验证记录](docs/verification.md)。
 
-安装到当前用户，无需启用自启动。应用使用系统 WebView2；缺少运行时时安装程序引导联网下载，应用运行本身完全离线。不捆绑完整浏览器运行时，配置采用 Tauri 的 `downloadBootstrapper`。[Tauri 官方 Windows 分发说明](https://v2.tauri.app/distribute/windows-installer/)
+安装到当前用户，默认不启用开机启动。需要的话可在“更多 → 设置”打开“开机时自动启动”。应用使用系统 WebView2；缺少运行时时安装程序引导联网下载，应用运行本身完全离线。不捆绑完整浏览器运行时，配置采用 Tauri 的 `downloadBootstrapper`。[Tauri 官方 Windows 分发说明](https://v2.tauri.app/distribute/windows-installer/)
 
+- 除正文、搜索框和快捷键输入外，按住左键拖动任意位置即可移动窗口，包括按钮；点按按钮且不移动时仍会触发点击。编辑区拖动用来选择文字。
 - `Ctrl+Alt+N` 呼出并聚焦正文；窗口已聚焦时再次按下会隐藏。被遮挡时会带到前台。可在“更多 → 设置”修改。
 - 快捷键占用时会显示提示，仍可从托盘打开。更换失败保留原有可用组合。
 - 顶栏左侧切换便签并搜索正文；`+` 或 `Ctrl+N` 新建。标题取第一行，空白显示“未命名”，列表按最近编辑排序。
@@ -45,7 +46,7 @@ Windows x64 安装包：[下载 v0.1.0 预览版](https://github.com/huangpufan/
 
 异常终止后可以恢复最后成功提交的正文；尚未提交的输入不保证保留。版本快照与即时正文是两套保存时机，重启恢复正文不必等待两秒的快照。
 
-数据位置：`%LOCALAPPDATA%\app.suishouji.desktop\notes.db`，准确位置也显示在设置中。SQLite 使用 WAL 与 FULL 同步。备份时先从托盘正常退出，再复制整个数据目录；运行中的 `notes.db-wal` 可能含最新提交，不能只复制主文件。首版没有账号、同步、自动更新或自启动。
+数据位置：`%LOCALAPPDATA%\app.suishouji.desktop\notes.db`，准确位置也显示在设置中。SQLite 使用 WAL 与 FULL 同步。备份时先从托盘正常退出，再复制整个数据目录；运行中的 `notes.db-wal` 可能含最新提交，不能只复制主文件。首版没有账号、同步或自动更新。
 
 从早期“随手记”改名后仍沿用 `app.suishouji.desktop` 数据目录，以保留已有便签。旧版用户应先正常退出旧程序再运行 Jotmori，不要让两个版本同时写入同一数据库。
 
@@ -91,7 +92,7 @@ scripts/build-windows-cross.sh
 
 - `src/app.ts`：便签界面、组合输入和保存边界；`history.ts`：文字差异与选区的撤销栈；`session.ts`：修订确认与快照定时。
 - `crates/notes-core`：唯一 SQLite 所有者线程、事务、正文修订、版本、回收站和设置。
-- `src-tauri`：原生窗口、单实例、托盘、全局快捷键、显示器范围约束。前端只获得有限数据命令和窗口动作，不开放文件系统、Shell 或网络插件。
+- `src-tauri`：原生窗口、单实例、托盘、全局快捷键、开机启动、显示器范围约束。前端只获得有限数据命令和窗口动作，不开放文件系统、Shell 或网络插件。
 - [Windows 11 验收步骤](docs/windows-acceptance.md)：包括真实输入法、快捷键冲突、多显示器、缩放和性能。
 - [架构与数据契约](docs/architecture.md)、[实际验证记录](docs/verification.md)。
 

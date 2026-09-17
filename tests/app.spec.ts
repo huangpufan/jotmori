@@ -101,6 +101,9 @@ test('light, dark, system appearance, keyboard navigation, and minimum window si
   await page.getByRole('button', { name: '返回便签' }).click(); await page.screenshot({ path: 'artifacts/dark.png' });
   await menu(page, '设置'); await page.getByLabel('跟随系统', { exact: true }).check(); await page.emulateMedia({ colorScheme: 'light' });
   await expect(page.locator('html')).toHaveCSS('color-scheme', 'light'); await page.emulateMedia({ colorScheme: 'dark' }); await expect(page.locator('html')).toHaveCSS('color-scheme', 'dark');
+  await expect(page.getByLabel('开机时自动启动', { exact: true })).not.toBeChecked();
+  await page.getByLabel('开机时自动启动', { exact: true }).check();
+  await expect.poll(() => page.evaluate(() => (window as any).__test.autostart)).toBe(true);
   await page.getByLabel('全局呼出快捷键', { exact: true }).fill('Ctrl+Alt+X'); await page.getByRole('button', { name: '应用', exact: true }).click(); await expect(page.locator('#shortcut-result')).toContainText('原有快捷键仍然保留');
   await page.getByLabel('全局呼出快捷键', { exact: true }).fill('Ctrl+Shift+J'); await page.getByRole('button', { name: '应用', exact: true }).click(); await expect(page.locator('#shortcut-result')).toHaveText('已启用 Ctrl+Shift+J');
   await page.keyboard.press('Escape'); await expect(editor).toBeFocused();
@@ -125,6 +128,43 @@ test('a quit request arriving during a note switch runs after that switch finish
   await expect.poll(() => page.evaluate(() => (window as any).__test.quit)).toBe(true);
   const boot = await (await page.request.post('/__test/data', { data: { type: 'bootstrap' } })).json();
   expect(boot.value.active.content).toBe(''); expect(boot.value.notes.some((note: any) => note.title === '切换前必须保存')).toBe(true);
+});
+
+test('chrome and buttons drag the window; the editor and a still click do not', async ({ page }) => {
+  const actions = () => page.evaluate(() => (window as any).__test.actions as string[]);
+  const reset = () => page.evaluate(() => { (window as any).__test.actions = []; });
+  const drag = async (locator: ReturnType<typeof page.locator>, distance = 16) => {
+    const box = await locator.boundingBox();
+    expect(box).toBeTruthy();
+    const x = box!.x + Math.min(12, box!.width / 2);
+    const y = box!.y + Math.min(12, box!.height / 2);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + distance, y);
+    await page.mouse.up();
+  };
+
+  await reset();
+  await drag(page.locator('#drag'));
+  await expect.poll(async () => (await actions()).includes('drag')).toBe(true);
+
+  await reset();
+  await page.getByRole('button', { name: '置顶', exact: true }).click();
+  await expect(page.locator('#pin')).toHaveAttribute('aria-pressed', 'true');
+  expect(await actions()).not.toContain('drag');
+
+  await reset();
+  await drag(page.locator('#pin'));
+  await expect.poll(async () => (await actions()).includes('drag')).toBe(true);
+  await expect(page.locator('#pin')).toHaveAttribute('aria-pressed', 'true');
+
+  await reset();
+  await drag(page.locator('#count'));
+  await expect.poll(async () => (await actions()).includes('drag')).toBe(true);
+
+  await reset();
+  await drag(page.locator('#editor'), 40);
+  expect(await actions()).not.toContain('drag');
 });
 
 test('list deletion keeps current note, supports restore and last-note deletion', async ({ page }) => {
