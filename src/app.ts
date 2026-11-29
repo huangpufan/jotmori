@@ -1,3 +1,5 @@
+import { version } from '../package.json';
+import { MarkdownEditor } from './markdown';
 import { icon } from './icons';
 import { NoteSession } from './session';
 import type { EditorState, Selection } from './history';
@@ -27,6 +29,7 @@ export class App {
   private selectedVersion?: Version;
   private disposed: (() => void)[] = [];
   private textarea: HTMLTextAreaElement;
+  private markdown: MarkdownEditor;
   private panel: HTMLDialogElement;
   private menu: HTMLDialogElement;
   private panelMode = '';
@@ -50,7 +53,7 @@ export class App {
       </dialog>
       <dialog id="panel" class="panel" aria-labelledby="panel-title"><header class="panel-header"><h1 id="panel-title"></h1>${button('panel-close', '返回便签', 'close')}</header><p id="panel-notice" class="notice" role="alert" hidden></p><div id="panel-body"></div></dialog>
     </main>`;
-    this.textarea = $('#editor'); this.panel = $('#panel'); this.menu = $('#menu');
+    this.textarea = $('#editor'); this.markdown = new MarkdownEditor(this.textarea); this.panel = $('#panel'); this.menu = $('#menu');
     this.bind(); void this.boot();
   }
   private bind() {
@@ -116,6 +119,7 @@ export class App {
     });
     document.addEventListener('keydown', e => {
       if (e.isComposing || this.composing) return;
+      if (e.target !== this.textarea && (e.target as HTMLElement).closest('.markdown-document') && (e.ctrlKey || e.metaKey) && !e.altKey && ['z', 'y'].includes(e.key.toLowerCase())) { e.preventDefault(); this.undo(e.key.toLowerCase() === 'y' || e.shiftKey); }
       if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'n') { e.preventDefault(); void this.newNote(); }
       if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'p') { e.preventDefault(); void this.openList(false); }
     });
@@ -142,8 +146,8 @@ export class App {
     } catch (e) { $('#loading span').textContent = '暂时无法打开便签'; $('#boot-retry').hidden = false; this.notice(String(e)); }
     finally { this.finishOperation(); }
   }
-  private readSelection(): Selection { return { start: this.textarea.selectionStart, end: this.textarea.selectionEnd, direction: this.textarea.selectionDirection }; }
-  private readState(): EditorState { return { text: this.textarea.value, selection: this.readSelection() }; }
+  private readSelection(): Selection { return this.markdown.getSelection(); }
+  private readState(): EditorState { return { text: this.markdown.text, selection: this.readSelection() }; }
   private selectionChanged() {
     if (!this.current || this.composing || this.busy) return;
     this.current.selection = this.readSelection();
@@ -156,13 +160,12 @@ export class App {
   }
   private focusEditor() {
     if (!this.current || this.panel.open || this.menu.open || this.textarea.disabled) return;
-    this.textarea.focus({ preventScroll: true });
-    const s = this.current.selection; this.textarea.setSelectionRange(s.start, s.end, s.direction);
+    this.markdown.focus(this.current.selection);
   }
   private activate(note: Note) {
     this.current = this.sessions.get(note.id) || new NoteSession(note, this.bridge.data, () => this.renderStatus());
     this.sessions.set(note.id, this.current);
-    this.textarea.value = this.current.note.content; this.before = undefined;
+    this.markdown.set(this.current.note.content, this.current.selection); this.before = undefined;
     this.current.history.breakGroup(); this.renderStatus();
   }
   private renderStatus() {
@@ -181,7 +184,7 @@ export class App {
     if (!this.current || this.busy || this.composing) return;
     const next = redo ? this.current.history.redo(this.current.state) : this.current.history.undo(this.current.state);
     if (!next) return;
-    this.textarea.value = next.text; this.current.edit(next.text, next.selection); this.focusEditor(); this.renderStatus();
+    this.markdown.restoreHistory(next.text, next.selection); this.current.edit(next.text, next.selection); this.focusEditor(); this.renderStatus();
   }
   private notice(message: string) {
     this.menu.close();
@@ -340,7 +343,7 @@ export class App {
     await this.perform(async () => {
       await this.current!.flush();
       const note = await this.bridge.data<Note>({ type: 'restore_version', id: this.current!.note.id, version_id: version.id, expected_revision: this.current!.note.revision });
-      this.current!.acceptRestored(note); this.textarea.value = note.content;
+      this.current!.acceptRestored(note); this.markdown.set(note.content, this.current!.selection);
       this.closePanel(); this.notice('已恢复这个版本。恢复前的文字仍在版本历史中。');
     });
   }
@@ -348,11 +351,11 @@ export class App {
     if (!this.settings || this.busy) return;
     this.openPanel('settings', '设置', `<div class="settings-content">
       <fieldset><legend>外观</legend><div class="theme-options"><label><input type="radio" name="theme" value="system"/>跟随系统</label><label><input type="radio" name="theme" value="light"/>浅色</label><label><input type="radio" name="theme" value="dark"/>深色</label></div></fieldset>
-      <fieldset><legend>启动</legend><label class="check-option"><input id="autostart" type="checkbox"/>开机时自动启动</label><p class="help">登录 Windows 后打开随手记，窗口会出现在上次的位置。</p></fieldset>
+      <fieldset><legend>启动</legend><label class="check-option"><input id="autostart" type="checkbox"/>开机时自动启动</label><p class="help">登录 Windows 后随手记留在托盘，不打开窗口。按快捷键或点托盘图标再呼出。</p></fieldset>
       <form id="shortcut-form"><label class="setting-label" for="shortcut-input">全局呼出快捷键</label><div class="shortcut-field"><input id="shortcut-input" aria-describedby="shortcut-help" autocomplete="off" spellcheck="false"/><button class="secondary" type="submit">应用</button></div><p id="shortcut-help" class="help">输入组合，例如 Ctrl+Alt+N。再次按下会隐藏已聚焦的便签。</p><p id="shortcut-result" class="help" role="status"></p></form>
       <div class="setting-info"><h2>留在这台电脑上</h2><p>所有便签与版本只保存在本机，无需联网。</p><span class="setting-label">数据位置</span><code id="data-path"></code></div>
       <div class="setting-info"><h2>使用小提示</h2><p>关闭窗口会隐藏到托盘。右键托盘图标可打开、置顶或退出。</p><p>Ctrl+Z 撤销 · Ctrl+Y 或 Ctrl+Shift+Z 重做<br/>Ctrl+N 新建 · Ctrl+P 查找便签</p></div>
-      <p class="app-version">Jotmori · 随手记 0.1.0</p>
+      <p class="app-version">Jotmori · 随手记 ${version}</p>
     </div>`);
     ($(`input[name="theme"][value="${this.settings.theme}"]`) as HTMLInputElement).checked = true;
     for (const input of document.querySelectorAll<HTMLInputElement>('input[name="theme"]')) input.onchange = () => void this.perform(async () => {
@@ -387,8 +390,15 @@ export class App {
   }
   private bindWindowDrag() {
     const threshold = 5;
+    let gesture: AbortController | undefined;
     document.addEventListener('pointerdown', event => {
+      // A native window move can consume pointerup. Its click guard belongs only
+      // to that press, including when the next press lands in the editor.
+      gesture?.abort();
       if (event.button !== 0 || this.isEditingSurface(event.target)) return;
+      const current = new AbortController();
+      gesture = current;
+      const capture = { capture: true, signal: current.signal };
       const originX = event.clientX;
       const originY = event.clientY;
       const needsMove = this.isControl(event.target);
@@ -401,28 +411,26 @@ export class App {
       };
       if (!needsMove) beginDrag();
       const onMove = (next: PointerEvent) => {
+        if (!(next.buttons & 1)) return;
         if (Math.hypot(next.clientX - originX, next.clientY - originY) < threshold) return;
         moved = true;
         if (needsMove) beginDrag();
       };
       const onClick = (click: MouseEvent) => {
-        if (moved) { click.preventDefault(); click.stopPropagation(); }
+        if (moved && click.detail) { click.preventDefault(); click.stopPropagation(); }
       };
       const finish = () => {
-        window.removeEventListener('pointermove', onMove, true);
-        window.removeEventListener('pointerup', finish, true);
-        window.removeEventListener('pointercancel', finish, true);
-        window.setTimeout(() => window.removeEventListener('click', onClick, true), 0);
+        window.setTimeout(() => current.abort(), 0);
       };
-      window.addEventListener('pointermove', onMove, true);
-      window.addEventListener('pointerup', finish, true);
-      window.addEventListener('pointercancel', finish, true);
-      window.addEventListener('click', onClick, true);
-    });
+      window.addEventListener('pointermove', onMove, capture);
+      window.addEventListener('pointerup', finish, capture);
+      window.addEventListener('pointercancel', finish, capture);
+      window.addEventListener('click', onClick, capture);
+    }, true);
   }
   private isEditingSurface(target: EventTarget | null) {
     const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
-    if (!el || el.closest('#data-path')) return !!el;
+    if (!el || el.closest('#data-path, .markdown-document')) return !!el;
     const field = el.closest('textarea, input, select, [contenteditable="true"]');
     if (!(field instanceof HTMLInputElement)) return !!field;
     return !['button', 'checkbox', 'radio', 'submit', 'reset', 'file', 'range', 'color'].includes(field.type);

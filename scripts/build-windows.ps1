@@ -7,5 +7,6 @@ function Invoke-Checked([string]$Program, [string[]]$Arguments) {
 Invoke-Checked npm.cmd @('ci')
 Invoke-Checked npm.cmd @('run', 'check')
 Invoke-Checked cargo @('check', '-p', 'jotmori', '--locked', '--target', 'x86_64-pc-windows-msvc')
+Invoke-Checked cargo @('test', '-p', 'jotmori', '--lib', '--locked', '--target', 'x86_64-pc-windows-msvc')
 Invoke-Checked npm.cmd @('run', 'tauri', '--', 'build', '--target', 'x86_64-pc-windows-msvc', '--bundles', 'nsis', '--', '--locked')
 Invoke-Checked node @('scripts/collect-installer.mjs')

@@ -1,3 +1,6 @@
+#[cfg(windows)]
+mod windows_memory;
+
 use notes_core::{
     geometry::{fit, WorkArea},
     Database, Geometry, Request, Settings,
@@ -131,23 +134,113 @@ async fn set_shortcut(app: AppHandle, state: State<'_, Desktop>, value: String) 
     c.shortcut_error = None;
     Ok(value)
 }
+const AUTOSTART_FLAG: &str = "--autostart";
+
+fn launched_by_autostart(args: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
+    args.into_iter().any(|arg| arg.as_ref() == AUTOSTART_FLAG)
+}
+
+fn with_hidden_login_flag(command: &str) -> Option<String> {
+    if command
+        .split_whitespace()
+        .any(|token| token == AUTOSTART_FLAG)
+    {
+        return None;
+    }
+    Some(format!("{} {AUTOSTART_FLAG}", command.trim_end()))
+}
+
 fn apply_autostart(app: &AppHandle, enable: bool) -> Result<()> {
     let manager = app.autolaunch();
     let current = manager
         .is_enabled()
         .map_err(|e| format!("无法读取开机启动状态：{e}"))?;
-    if current == enable {
+    if enable {
+        if current {
+            // Keep the existing program path. Only add the flag that hides the window.
+            return ensure_hidden_login_flag(&app.package_info().name);
+        }
+        return manager
+            .enable()
+            .map_err(|e| format!("无法启用开机启动：{e}"));
+    }
+    if !current {
         return Ok(());
     }
-    if enable {
-        manager
-            .enable()
-            .map_err(|e| format!("无法启用开机启动：{e}"))
-    } else {
-        manager
-            .disable()
-            .map_err(|e| format!("无法关闭开机启动：{e}"))
+    manager
+        .disable()
+        .map_err(|e| format!("无法关闭开机启动：{e}"))
+}
+
+fn ensure_hidden_login_flag(app_name: &str) -> Result<()> {
+    #[cfg(windows)]
+    {
+        return patch_windows_login_command(app_name);
     }
+    #[cfg(target_os = "linux")]
+    {
+        return patch_linux_login_command(app_name);
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = app_name;
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn patch_windows_login_command(app_name: &str) -> Result<()> {
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE};
+    use winreg::RegKey;
+    let key = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags(
+            "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",
+            KEY_READ | KEY_SET_VALUE,
+        )
+        .map_err(|e| format!("无法打开开机启动项：{e}"))?;
+    let current: String = key
+        .get_value(app_name)
+        .map_err(|e| format!("无法读取开机启动项：{e}"))?;
+    if let Some(updated) = with_hidden_login_flag(&current) {
+        key.set_value(app_name, &updated)
+            .map_err(|e| format!("无法更新开机启动项：{e}"))?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn patch_linux_login_command(app_name: &str) -> Result<()> {
+    let home = std::env::var("HOME").map_err(|_| "无法定位开机启动文件".to_string())?;
+    let path = std::path::PathBuf::from(home)
+        .join(".config/autostart")
+        .join(format!("{app_name}.desktop"));
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("无法读取开机启动项：{e}"))?;
+    let mut changed = false;
+    let updated: String = text
+        .lines()
+        .map(|line| {
+            let Some(command) = line.strip_prefix("Exec=") else {
+                return line.to_string();
+            };
+            match with_hidden_login_flag(command) {
+                Some(command) => {
+                    changed = true;
+                    format!("Exec={command}")
+                }
+                None => line.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if changed {
+        let updated = if text.ends_with('\n') {
+            format!("{updated}\n")
+        } else {
+            updated
+        };
+        std::fs::write(&path, updated).map_err(|e| format!("无法更新开机启动项：{e}"))?;
+    }
+    Ok(())
 }
 #[tauri::command]
 async fn set_autostart(app: AppHandle, state: State<'_, Desktop>, value: bool) -> Result<bool> {
@@ -315,12 +408,19 @@ fn geometry_changed(app: &AppHandle) {
     });
 }
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.on_page_load(windows_memory::page_loaded);
+    builder
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            None,
+            Some(vec![AUTOSTART_FLAG]),
         ))
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            // A second login launch must not uncover a window the user has not asked for.
+            if launched_by_autostart(args) {
+                return;
+            }
             if let Err(e) = show(app) {
                 report(app, e);
             }
@@ -456,7 +556,10 @@ pub fn run() {
                 w.set_position(tauri::PhysicalPosition::new(g.x, g.y))?;
                 fit_window(&w, &g)?;
             }
-            show(app.handle())?;
+            // Manual launches open the note. Login launches stay in the tray until summoned.
+            if !launched_by_autostart(std::env::args()) {
+                show(app.handle())?;
+            }
             Ok(())
         })
         .on_window_event(|w, event| match event {
@@ -472,6 +575,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             data,
             desktop_info,
+            #[cfg(windows)]
+            windows_memory::set_memory_idle,
             set_pinned,
             set_shortcut,
             set_autostart,
@@ -487,4 +592,34 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::launched_by_autostart;
+
+    #[test]
+    fn only_the_login_flag_keeps_the_window_hidden() {
+        assert!(launched_by_autostart(["jotmori.exe", "--autostart"]));
+        assert!(!launched_by_autostart(["jotmori.exe"]));
+        assert!(!launched_by_autostart(["jotmori.exe", "--minimized"]));
+    }
+
+    #[test]
+    fn an_existing_login_command_gains_the_hide_flag_without_a_new_path() {
+        assert_eq!(
+            super::with_hidden_login_flag(r"C:\Users\hpf\AppData\Local\Jotmori\jotmori.exe"),
+            Some(r"C:\Users\hpf\AppData\Local\Jotmori\jotmori.exe --autostart".into())
+        );
+        assert_eq!(
+            super::with_hidden_login_flag(r"C:\Users\hpf\AppData\Local\Jotmori\jotmori.exe "),
+            Some(r"C:\Users\hpf\AppData\Local\Jotmori\jotmori.exe --autostart".into())
+        );
+        assert_eq!(
+            super::with_hidden_login_flag(
+                r"C:\Users\hpf\AppData\Local\Jotmori\jotmori.exe --autostart"
+            ),
+            None
+        );
+    }
 }

@@ -14,7 +14,7 @@ $rows = [System.Collections.Generic.List[object]]::new()
 $previous = @{}
 $clock = [System.Diagnostics.Stopwatch]::StartNew()
 $lastSeconds = 0.0
-while ($clock.Elapsed.TotalSeconds -lt $DurationSeconds) {
+do {
     $processes = @(Get-CimInstance Win32_Process)
     $ids = [System.Collections.Generic.HashSet[int]]::new()
     [void]$ids.Add($AppProcessId)
@@ -48,11 +48,17 @@ while ($clock.Elapsed.TotalSeconds -lt $DurationSeconds) {
             process_ids = @($counters | ForEach-Object { [int]$_.IDProcess })
             process_set_changed = $changedProcesses
         })
+    } else {
+        # The first reading establishes the CPU baseline.
+        $baselineSeconds = $seconds
     }
     $previous = $current
     $lastSeconds = $seconds
-    Start-Sleep -Seconds 1
-}
+    $remaining = $DurationSeconds - ($seconds - $baselineSeconds)
+    if ($remaining -gt 0) {
+        Start-Sleep -Milliseconds ([int][Math]::Ceiling([Math]::Min(1, $remaining) * 1000))
+    }
+} while ($remaining -gt 0)
 $measuredSeconds = ($rows | Measure-Object interval_seconds -Sum).Sum
 $weightedCpu = ($rows | ForEach-Object { $_.cpu_percent_machine * $_.interval_seconds } | Measure-Object -Sum).Sum / $measuredSeconds
 $peakMemory = ($rows | Measure-Object private_working_set_bytes -Maximum).Maximum
@@ -75,5 +81,5 @@ $summary = [ordered]@{
     samples = $rows
 }
 $summary | ConvertTo-Json -Depth 6 | Set-Content -Encoding UTF8 $Output
-$summary | Select-Object -Property windows, peak_private_working_set_mb, average_cpu_percent_machine, process_set_changed, memory_target_met, cpu_target_met | Format-List
+[pscustomobject]$summary | Select-Object -Property windows, peak_private_working_set_mb, average_cpu_percent_machine, process_set_changed, memory_target_met, cpu_target_met | Format-List
 Write-Host "Saved $Output"

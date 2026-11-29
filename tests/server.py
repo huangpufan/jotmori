@@ -2,6 +2,7 @@
 import atexit
 import http.server
 import json
+import os
 from pathlib import Path
 import subprocess
 import signal
@@ -72,4 +73,4 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
-http.server.ThreadingHTTPServer(('127.0.0.1', 1421), Handler).serve_forever()
+http.server.ThreadingHTTPServer(('127.0.0.1', int(os.environ.get('JOTMORI_TEST_BRIDGE_PORT', '1421'))), Handler).serve_forever()

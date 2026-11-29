@@ -1957,7 +1957,7 @@ dependencies = [
 
 [[package]]
 name = "jotmori"
-version = "0.1.0"
+version = "0.1.3"
 dependencies = [
  "notes-core",
  "serde",
@@ -1968,6 +1968,9 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tauri-plugin-single-instance",
  "tokio",
+ "webview2-com",
+ "windows-core 0.61.2",
+ "winreg 0.55.0",
 ]
 
 [[package]]

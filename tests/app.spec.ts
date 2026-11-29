@@ -101,6 +101,7 @@ test('light, dark, system appearance, keyboard navigation, and minimum window si
   await page.getByRole('button', { name: '返回便签' }).click(); await page.screenshot({ path: 'artifacts/dark.png' });
   await menu(page, '设置'); await page.getByLabel('跟随系统', { exact: true }).check(); await page.emulateMedia({ colorScheme: 'light' });
   await expect(page.locator('html')).toHaveCSS('color-scheme', 'light'); await page.emulateMedia({ colorScheme: 'dark' }); await expect(page.locator('html')).toHaveCSS('color-scheme', 'dark');
+  await expect(page.getByText('登录 Windows 后随手记留在托盘，不打开窗口。')).toBeVisible();
   await expect(page.getByLabel('开机时自动启动', { exact: true })).not.toBeChecked();
   await page.getByLabel('开机时自动启动', { exact: true }).check();
   await expect.poll(() => page.evaluate(() => (window as any).__test.autostart)).toBe(true);
@@ -165,6 +166,15 @@ test('chrome and buttons drag the window; the editor and a still click do not', 
   await reset();
   await drag(page.locator('#editor'), 40);
   expect(await actions()).not.toContain('drag');
+
+  // Windows can take ownership of pointerup once start_dragging enters its move loop.
+  await page.locator('#pin').evaluate(button => {
+    for (const [type, clientX] of [['pointerdown', 0], ['pointermove', 18]] as const) {
+      button.dispatchEvent(new PointerEvent(type, { bubbles: true, buttons: 1, clientX }));
+    }
+  });
+  await page.locator('#pin').click();
+  await expect(page.locator('#pin')).toHaveAttribute('aria-pressed', 'false');
 });
 
 test('list deletion keeps current note, supports restore and last-note deletion', async ({ page }) => {
