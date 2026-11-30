@@ -1,8 +1,11 @@
-import { EditHistory, type Selection } from './history';
+import { EditHistory, type EditDelta, type Selection } from './history';
+import { TextMetricsCache } from './text-metrics';
 import type { Data, Note } from './types';
 
 export class NoteSession {
-  readonly history = new EditHistory();
+  readonly history: EditHistory;
+  private readonly metrics = new TextMetricsCache();
+  private dirtySnapshot = false;
   note: Note;
   selection: Selection;
   acknowledged: number;
@@ -12,15 +15,26 @@ export class NoteSession {
   private pending = new Set<Promise<void>>();
   private idleTimer?: ReturnType<typeof setTimeout>;
   private intervalTimer?: ReturnType<typeof setTimeout>;
-  constructor(note: Note, private data: Data, private changed: () => void) {
+  private timerGeneration = 0;
+  constructor(note: Note, private data: Data, private changed: () => void, existingHistory?: EditHistory) {
     this.note = { ...note };
+    this.history = existingHistory ?? new EditHistory();
+    this.metrics.set(note.content);
     this.selection = { start: note.selection_start, end: note.selection_end, direction: 'none' };
     this.acknowledged = note.revision;
   }
   get state() { return { text: this.note.content, selection: { ...this.selection } }; }
   get saved() { return this.acknowledged === this.note.revision && !this.error; }
-  edit(text: string, selection: Selection) {
-    if (text === this.note.content) { this.selection = selection; return; }
+  get hasPendingWrites() { return this.pending.size > 0; }
+  get needsCheckpoint() { return this.dirtySnapshot || !this.saved || !!this.error || !!this.versionError || this.hasPendingWrites; }
+  get hasHistory() { return this.history.canUndo || this.history.canRedo; }
+  get estimatedBytes() { return this.note.content.length * 2 + this.history.estimatedBytes + 512; }
+  get codePointCount() { return this.metrics.count(this.note.content); }
+  edit(text: string, selection: Selection, delta?: EditDelta) {
+    if (delta ? delta.removed === delta.inserted : text === this.note.content) { this.selection = selection; return; }
+    if (delta) this.metrics.updateDelta(text, delta.removed, delta.inserted, delta.at);
+    else this.metrics.set(text);
+    this.dirtySnapshot = true;
     this.note.content = text; this.selection = selection; this.note.revision++; this.note.updated_at = Date.now();
     this.error = ''; void this.submit(); this.schedule();
   }
@@ -49,10 +63,11 @@ export class NoteSession {
     this.selectionWrite = this.selectionWrite.catch(() => {}).then(() => this.data(request));
     return this.selectionWrite;
   }
-  async snapshot(reason: string, exact = true) {
+  async snapshot(reason: string, exact = true, revision = this.note.revision) {
     try {
       await this.data({ type: 'snapshot', id: this.note.id, revision: exact ? this.note.revision : null, reason });
       this.versionError = '';
+      if (this.note.revision === revision && this.saved) this.dirtySnapshot = false;
     } catch (e) { this.versionError = String(e); throw e; }
     finally { this.changed(); }
   }
@@ -64,6 +79,7 @@ export class NoteSession {
     const selection: Selection = { start: note.selection_start, end: note.selection_end, direction: 'none' };
     this.history.record(this.state, { text: note.content, selection }, 'restore');
     this.history.breakGroup(); this.note = { ...note }; this.selection = selection;
+    this.metrics.set(note.content); this.dirtySnapshot = true;
     this.acknowledged = note.revision; this.error = ''; this.versionError = ''; this.changed();
   }
   private schedule() {
@@ -75,14 +91,20 @@ export class NoteSession {
     this.intervalTimer ??= setTimeout(() => { this.intervalTimer = undefined; void this.timedSnapshot('interval'); }, 30_000);
   }
   private async timedSnapshot(reason: string) {
+    const generation = this.timerGeneration;
     const revision = this.note.revision;
     await Promise.all([...this.pending]);
-    if (this.error) return;
+    if (generation !== this.timerGeneration || this.error) return;
     try {
-      await this.snapshot(reason, false);
+      await this.snapshot(reason, false, revision);
+      if (generation !== this.timerGeneration) return;
       if (this.note.revision === revision) this.cancelTimers();
       else if (!this.intervalTimer) this.intervalTimer = setTimeout(() => { this.intervalTimer = undefined; void this.timedSnapshot('interval'); }, 30_000);
     } catch { /* visible in status; retry and lifecycle checkpoints remain available */ }
   }
-  cancelTimers() { clearTimeout(this.idleTimer); clearTimeout(this.intervalTimer); this.idleTimer = undefined; this.intervalTimer = undefined; }
+  cancelTimers() {
+    this.timerGeneration++;
+    clearTimeout(this.idleTimer); clearTimeout(this.intervalTimer);
+    this.idleTimer = undefined; this.intervalTimer = undefined;
+  }
 }
