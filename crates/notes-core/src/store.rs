@@ -1,4 +1,4 @@
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -7,7 +7,7 @@ use std::{
 };
 
 pub type Result<T> = std::result::Result<T, String>;
-fn db_error(e: rusqlite::Error) -> String {
+pub(super) fn db_error(e: rusqlite::Error) -> String {
     format!("本地存储失败：{e}")
 }
 fn now() -> i64 {
@@ -26,6 +26,8 @@ pub struct Note {
     pub deleted_at: Option<i64>,
     pub selection_start: i64,
     pub selection_end: i64,
+    #[serde(default)]
+    pub starred: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Summary {
@@ -34,6 +36,8 @@ pub struct Summary {
     pub preview: String,
     pub updated_at: i64,
     pub deleted_at: Option<i64>,
+    #[serde(default)]
+    pub starred: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Version {
@@ -64,6 +68,7 @@ pub struct Geometry {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     Bootstrap,
+    DbInfo,
     ListNotes {
         query: String,
         deleted: bool,
@@ -128,48 +133,58 @@ impl Store {
         let mut conn = Connection::open(path).map_err(db_error)?;
         conn.busy_timeout(Duration::from_secs(3))
             .map_err(db_error)?;
-        conn.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;",
+        conn.execute_batch("PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")
+            .map_err(db_error)?;
+        crate::schema::initialize(&mut conn, path)?;
+        conn.execute_batch("PRAGMA journal_mode=WAL;")
+            .map_err(db_error)?;
+        Ok(Self { conn })
+    }
+    pub fn open_readonly(path: &Path) -> Result<Connection> {
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .map_err(db_error)?;
-        let version: i64 = conn
-            .query_row("PRAGMA user_version", [], |r| r.get(0))
+        conn.execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=3000;")
             .map_err(db_error)?;
-        if version > 1 {
-            return Err("数据由更高版本的随手记创建，请使用较新版本打开".into());
-        }
-        if version == 0 {
-            let tx = conn.transaction().map_err(db_error)?;
-            tx.execute_batch("CREATE TABLE notes (
-                id TEXT PRIMARY KEY, content TEXT NOT NULL DEFAULT '', revision INTEGER NOT NULL DEFAULT 0,
-                updated_at INTEGER NOT NULL, deleted_at INTEGER, selection_start INTEGER NOT NULL DEFAULT 0,
-                selection_end INTEGER NOT NULL DEFAULT 0);
-                CREATE TABLE versions (id INTEGER PRIMARY KEY AUTOINCREMENT, note_id TEXT NOT NULL REFERENCES notes(id),
-                content TEXT NOT NULL, created_at INTEGER NOT NULL, reason TEXT NOT NULL);
-                CREATE INDEX versions_note ON versions(note_id, id DESC);
-                CREATE INDEX notes_updated ON notes(deleted_at, updated_at DESC);
-                CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-                PRAGMA user_version=1;").map_err(db_error)?;
-            tx.commit().map_err(db_error)?;
-        }
-        Ok(Self { conn })
+        Ok(conn)
+    }
+    pub fn sqlite_version(&self) -> Result<String> {
+        self.conn
+            .query_row("SELECT sqlite_version()", [], |r| r.get(0))
+            .map_err(db_error)
     }
     pub fn dispatch(&mut self, request: Request) -> Result<Value> {
         match request {
+            Request::DbInfo => Ok(json!({
+                "sqlite_version": self.sqlite_version()?,
+                "schema_version": crate::schema::version(&self.conn)?,
+            })),
             Request::Bootstrap => {
-                let notes = self.list("", false)?;
-                let settings = self.settings()?;
+                let mut notes = self.list("", false)?;
+                let mut settings = self.settings()?;
                 let active = if notes.iter().any(|n| n.id == settings.active_id) {
                     self.get(&settings.active_id)?
                 } else if let Some(n) = notes.first() {
-                    self.get(&n.id)?
+                    let active = self.get(&n.id)?;
+                    self.set_setting("active_id", &active.id)?;
+                    active
                 } else {
-                    self.create()?
+                    let active = self.create()?;
+                    let (title, preview) = compute_title_and_preview(&active.content);
+                    notes.push(Summary {
+                        id: active.id.clone(),
+                        title,
+                        preview,
+                        updated_at: active.updated_at,
+                        deleted_at: active.deleted_at,
+                        starred: active.starred,
+                    });
+                    active
                 };
-                self.set_setting("active_id", &active.id)?;
-                Ok(
-                    json!({"notes":self.list("", false)?, "active":active, "settings":self.settings()?}),
-                )
+                settings.active_id.clone_from(&active.id);
+                Ok(json!({"notes":notes, "active":active, "settings":settings}))
             }
             Request::ListNotes { query, deleted } => Ok(json!(self.list(&query, deleted)?)),
             Request::GetNote { id } => Ok(json!(self.get(&id)?)),
@@ -247,8 +262,20 @@ impl Store {
                 note.updated_at = now().max(note.updated_at + 1);
                 note.selection_start = 0;
                 note.selection_end = 0;
-                tx.execute("UPDATE notes SET content=?1, revision=?2, updated_at=?3, selection_start=0, selection_end=0 WHERE id=?4",
-                    params![note.content,note.revision,note.updated_at,id]).map_err(db_error)?;
+                let (title, preview) = compute_title_and_preview(&note.content);
+                tx.execute(
+                    "UPDATE notes SET content=?1, revision=?2, updated_at=?3, title=?4, preview=?5,
+                     selection_start=0, selection_end=0 WHERE id=?6",
+                    params![
+                        note.content,
+                        note.revision,
+                        note.updated_at,
+                        title,
+                        preview,
+                        id
+                    ],
+                )
+                .map_err(db_error)?;
                 snapshot(&tx, &note, "restore")?;
                 tx.commit().map_err(db_error)?;
                 Ok(json!(note))
@@ -337,47 +364,18 @@ impl Store {
         } else {
             now().max(note.updated_at + 1)
         };
-        tx.execute("UPDATE notes SET content=?1,revision=?2,updated_at=?3,selection_start=?4,selection_end=?5 WHERE id=?6 AND revision<?2",
-            params![content,revision,updated_at,start,end,id]).map_err(db_error)?;
+        let (title, preview) = compute_title_and_preview(content);
+        tx.execute(
+            "UPDATE notes SET content=?1, revision=?2, updated_at=?3, selection_start=?4,
+             selection_end=?5, title=?6, preview=?7 WHERE id=?8 AND revision<?2",
+            params![content, revision, updated_at, start, end, title, preview, id],
+        )
+        .map_err(db_error)?;
         tx.commit().map_err(db_error)?;
         Ok(json!({"revision":revision,"committed":true}))
     }
     pub fn list(&self, query: &str, deleted: bool) -> Result<Vec<Summary>> {
-        let mut stmt = self.conn.prepare("SELECT id,content,updated_at,deleted_at FROM notes WHERE (deleted_at IS NOT NULL)=?1 AND instr(lower(content),lower(?2))>0 ORDER BY updated_at DESC,id").map_err(db_error)?;
-        let result = stmt
-            .query_map(params![deleted, query], |r| {
-                let content: String = r.get(1)?;
-                let title: String = content
-                    .lines()
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .chars()
-                    .take(80)
-                    .collect();
-                Ok(Summary {
-                    id: r.get(0)?,
-                    title: if title.is_empty() {
-                        "未命名".into()
-                    } else {
-                        title
-                    },
-                    preview: content
-                        .lines()
-                        .skip(1)
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                        .chars()
-                        .take(100)
-                        .collect(),
-                    updated_at: r.get(2)?,
-                    deleted_at: r.get(3)?,
-                })
-            })
-            .map_err(db_error)?
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(db_error);
-        result
+        list_notes(&self.conn, query, deleted)
     }
     pub fn version(&self, id: &str, version_id: i64) -> Result<Version> {
         self.conn.query_row("SELECT id,note_id,content,created_at,reason FROM versions WHERE note_id=?1 AND id=?2",params![id,version_id],read_version).optional().map_err(db_error)?.ok_or_else(|| "找不到这个版本，可能已超出最近 200 个版本的保留范围".into())
@@ -415,11 +413,70 @@ impl Store {
         )
     }
 }
+pub fn sqlite_version_tuple() -> (u32, u32, u32) {
+    let n = rusqlite::version_number() as u32;
+    (n / 1_000_000, n / 1_000 % 1_000, n % 1_000)
+}
+
+pub fn compute_title_and_preview(content: &str) -> (String, String) {
+    let (first, body) = content.split_once('\n').unwrap_or((content, ""));
+    let mut title: String = first.trim().chars().take(80).collect();
+    if title.is_empty() {
+        title.push_str("未命名");
+    }
+    // Match str::lines(): ignore one final terminator, and fold each inner LF/CRLF to a space.
+    let body = body
+        .strip_suffix("\r\n")
+        .or_else(|| body.strip_suffix('\n'))
+        .unwrap_or(body);
+    let mut chars = body.chars().peekable();
+    let preview = std::iter::from_fn(|| {
+        Some(match chars.next()? {
+            '\r' if chars.next_if_eq(&'\n').is_some() => ' ',
+            '\n' => ' ',
+            c => c,
+        })
+    })
+    .take(100)
+    .collect();
+    (title, preview)
+}
+
+pub(super) fn list_notes(conn: &Connection, query: &str, deleted: bool) -> Result<Vec<Summary>> {
+    let (scope, order) = if deleted {
+        ("deleted_at IS NOT NULL", "updated_at DESC, id")
+    } else {
+        ("deleted_at IS NULL", "starred DESC, updated_at DESC, id")
+    };
+    let search = if query.is_empty() {
+        ""
+    } else {
+        " AND instr(lower(content), lower(?1)) > 0"
+    };
+    let sql = format!("SELECT id, title, preview, updated_at, deleted_at, starred FROM notes WHERE {scope}{search} ORDER BY {order}");
+    let mut stmt = conn.prepare_cached(&sql).map_err(db_error)?;
+    let bind = rusqlite::params_from_iter((!query.is_empty()).then_some(query));
+    let rows = stmt
+        .query_map(bind, |r| {
+            Ok(Summary {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                preview: r.get(2)?,
+                updated_at: r.get(3)?,
+                deleted_at: r.get(4)?,
+                starred: r.get(5)?,
+            })
+        })
+        .map_err(db_error)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(db_error)
+}
+
 fn insert_note(tx: &Transaction<'_>) -> Result<Note> {
     let id = uuid::Uuid::new_v4().to_string();
+    let (title, preview) = compute_title_and_preview("");
     tx.execute(
-        "INSERT INTO notes(id,updated_at) VALUES(?1,?2)",
-        params![id, now()],
+        "INSERT INTO notes(id,updated_at,title,preview) VALUES(?1,?2,?3,?4)",
+        params![id, now(), title, preview],
     )
     .map_err(db_error)?;
     let note = read_note(tx, &id)?;
@@ -431,8 +488,13 @@ fn set_active(tx: &Transaction<'_>, id: &str) -> Result<()> {
     Ok(())
 }
 fn read_note(conn: &Connection, id: &str) -> Result<Note> {
-    conn.query_row("SELECT id,content,revision,updated_at,deleted_at,selection_start,selection_end FROM notes WHERE id=?1",[id],|r|
-        Ok(Note { id:r.get(0)?, content:r.get(1)?, revision:r.get(2)?, updated_at:r.get(3)?, deleted_at:r.get(4)?, selection_start:r.get(5)?, selection_end:r.get(6)? })
+    conn.query_row(
+        "SELECT id, content, revision, updated_at, deleted_at, selection_start, selection_end, starred
+         FROM notes WHERE id=?1",
+        [id], |r| Ok(Note {
+            id: r.get(0)?, content: r.get(1)?, revision: r.get(2)?, updated_at: r.get(3)?,
+            deleted_at: r.get(4)?, selection_start: r.get(5)?, selection_end: r.get(6)?, starred: r.get(7)?,
+        }),
     ).optional().map_err(db_error)?.ok_or_else(|| "找不到这篇便签".into())
 }
 fn read_version(r: &rusqlite::Row<'_>) -> rusqlite::Result<Version> {
@@ -477,4 +539,39 @@ fn snapshot(tx: &Transaction<'_>, note: &Note, reason: &str) -> Result<bool> {
     .map_err(db_error)?;
     tx.execute("DELETE FROM versions WHERE note_id=?1 AND id NOT IN (SELECT id FROM versions WHERE note_id=?1 ORDER BY id DESC LIMIT 200)",[&note.id]).map_err(db_error)?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
+    use std::sync::mpsc;
+
+    #[test]
+    fn bootstrap_executes_one_summary_select_for_both_empty_and_existing_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("notes.db")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        store
+            .conn
+            .trace_v2(
+                TraceEventCodes::SQLITE_TRACE_STMT,
+                Some(move |event: TraceEvent<'_>| {
+                    if let TraceEvent::Stmt(_, sql) = event {
+                        tx.send(sql.to_ascii_lowercase()).unwrap();
+                    }
+                }),
+            )
+            .unwrap();
+        for _ in 0..2 {
+            let boot = store.dispatch(Request::Bootstrap).unwrap();
+            assert_eq!(boot["notes"].as_array().unwrap().len(), 1);
+            let scans: Vec<_> = rx
+                .try_iter()
+                .filter(|sql| sql.contains("from notes") && sql.contains("order by"))
+                .collect();
+            assert_eq!(scans.len(), 1, "{scans:?}");
+            assert!(!scans[0].contains("content"), "{}", scans[0]);
+        }
+    }
 }
