@@ -31,22 +31,36 @@ def start():
     driver = subprocess.Popen([str(exe), str(Path(folder.name) / 'notes.db')], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
 def stop():
-    if driver and driver.poll() is None:
-        driver.terminate()
-        driver.wait(timeout=5)
+    global driver
+    if driver:
+        if driver.poll() is None:
+            driver.terminate()
+            driver.wait(timeout=5)
+        for pipe in (driver.stdin, driver.stdout):
+            if pipe:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+        driver = None
 
 start()
 atexit.register(stop)
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
     def do_GET(self):
         if self.path != '/__test/health':
             self.send_error(404)
             return
+        body = b'ready'
         self.send_response(200)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Connection', 'close')
         self.end_headers()
-        self.wfile.write(b'ready')
+        self.wfile.write(body)
 
     def do_POST(self):
         if self.path not in ['/__test/data', '/__test/control']:
@@ -74,6 +88,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
             self.send_header('Content-Length', str(len(body)))
+            self.send_header('Connection', 'close')
             self.end_headers()
             self.wfile.write(body)
         except Exception as error:
@@ -82,4 +97,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
-http.server.ThreadingHTTPServer(('127.0.0.1', int(os.environ.get('JOTMORI_TEST_BRIDGE_PORT', '1421'))), Handler).serve_forever()
+class Server(http.server.ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+Server(('127.0.0.1', int(os.environ.get('JOTMORI_TEST_BRIDGE_PORT', '1421'))), Handler).serve_forever()
