@@ -1,17 +1,26 @@
+mod capture;
+mod external_url;
+mod recall_trace;
+mod tray_menu;
+mod windows_dwm;
 #[cfg(windows)]
 mod windows_memory;
 
 use notes_core::{
     geometry::{fit, WorkArea},
-    Database, Geometry, Request, Settings,
+    maintenance, Database, Geometry, Request, Settings,
 };
 use serde::Serialize;
-use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
-    Mutex,
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Mutex,
+    },
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{
-    menu::{CheckMenuItem, Menu, MenuItem},
+    menu::CheckMenuItem,
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager, State, WebviewWindow,
 };
@@ -23,30 +32,40 @@ struct Desktop {
     db: Database,
     config: Mutex<Config>,
     settings_lock: tauri::async_runtime::Mutex<()>,
-    pin_menu: CheckMenuItem<tauri::Wry>,
+    pin_menu: Mutex<CheckMenuItem<tauri::Wry>>,
     boot_ready: AtomicBool,
     startup_notice: Option<String>,
     lifecycle_pending: AtomicBool,
     exit_allowed: AtomicBool,
     hotkey_down: AtomicBool,
+    capture_hotkey_down: AtomicBool,
     geometry_seq: AtomicU64,
     data_path: String,
+    data_dir: PathBuf,
+    sqlite_version: String,
 }
 struct Config {
     pinned: bool,
     shortcut: String,
     registered: Option<Shortcut>,
     shortcut_error: Option<String>,
+    capture_shortcut: String,
+    capture_registered: Option<Shortcut>,
+    capture_shortcut_error: Option<String>,
     autostart: bool,
     autostart_error: Option<String>,
+    locale: String,
 }
 #[derive(Serialize)]
 struct DesktopInfo {
     pinned: bool,
     shortcut: String,
     shortcut_error: Option<String>,
+    capture_shortcut: String,
+    capture_shortcut_error: Option<String>,
     autostart_error: Option<String>,
     data_path: String,
+    sqlite_version: String,
 }
 fn window(app: &AppHandle) -> Result<WebviewWindow> {
     app.get_webview_window("main")
@@ -54,6 +73,20 @@ fn window(app: &AppHandle) -> Result<WebviewWindow> {
 }
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
+}
+fn timestamp_slug() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+fn geometry_seq(app: &AppHandle) -> u64 {
+    app.try_state::<Desktop>()
+        .map(|s| s.geometry_seq.load(Ordering::SeqCst))
+        .unwrap_or(0)
+}
+fn fit_current(w: &WebviewWindow) -> Result<()> {
+    fit_window(w, &read_geometry(w)?)
 }
 
 #[tauri::command]
@@ -63,7 +96,15 @@ async fn data(
     request: Request,
 ) -> Result<serde_json::Value> {
     let bootstrap = matches!(request, Request::Bootstrap);
+    let is_save = matches!(request, Request::SaveNote { .. });
     let response = state.db.request(request).await?;
+    if is_save {
+        if let Ok(mut trace) = app.state::<Mutex<recall_trace::RecallTrace>>().lock() {
+            if let Some((id, _)) = trace.snapshot() {
+                trace.mark(id, recall_trace::RecallStage::SqliteCommit);
+            }
+        }
+    }
     if bootstrap {
         state.boot_ready.store(true, Ordering::SeqCst);
         if let Some(notice) = &state.startup_notice {
@@ -79,8 +120,11 @@ fn desktop_info(state: State<'_, Desktop>) -> Result<DesktopInfo> {
         pinned: c.pinned,
         shortcut: c.shortcut.clone(),
         shortcut_error: c.shortcut_error.clone(),
+        capture_shortcut: c.capture_shortcut.clone(),
+        capture_shortcut_error: c.capture_shortcut_error.clone(),
         autostart_error: c.autostart_error.clone(),
         data_path: state.data_path.clone(),
+        sqlite_version: state.sqlite_version.clone(),
     })
 }
 #[tauri::command]
@@ -97,7 +141,12 @@ async fn set_pinned(app: AppHandle, state: State<'_, Desktop>, value: bool) -> R
         return Err(e);
     }
     state.config.lock().map_err(err)?.pinned = value;
-    state.pin_menu.set_checked(value).map_err(err)?;
+    state
+        .pin_menu
+        .lock()
+        .map_err(err)?
+        .set_checked(value)
+        .map_err(err)?;
     app.emit("pinned-changed", value).map_err(err)?;
     Ok(value)
 }
@@ -113,7 +162,13 @@ async fn set_shortcut(app: AppHandle, state: State<'_, Desktop>, value: String) 
     {
         return Err("快捷键至少需要 Ctrl、Alt 或 Win 中的一个修饰键".into());
     }
-    let old = state.config.lock().map_err(err)?.registered;
+    let (old, capture_reg) = {
+        let c = state.config.lock().map_err(err)?;
+        (c.registered, c.capture_registered)
+    };
+    if capture_reg == Some(next) {
+        return Err("该快捷键已用于剪贴板速记，请换一组再试。".into());
+    }
     if old == Some(next) {
         return Ok(state.config.lock().map_err(err)?.shortcut.clone());
     }
@@ -148,6 +203,235 @@ async fn set_shortcut(app: AppHandle, state: State<'_, Desktop>, value: String) 
     c.shortcut_error = None;
     Ok(value)
 }
+#[tauri::command]
+async fn set_capture_shortcut(
+    app: AppHandle,
+    state: State<'_, Desktop>,
+    value: String,
+) -> Result<String> {
+    let _guard = state.settings_lock.lock().await;
+    let trimmed = value.trim().to_string();
+    let (old, main_reg) = {
+        let c = state.config.lock().map_err(err)?;
+        (c.capture_registered, c.registered)
+    };
+    if trimmed.is_empty() {
+        state
+            .db
+            .call(|s| s.set_setting("capture_shortcut", ""))
+            .await?;
+        if let Some(old) = old {
+            let _ = app.global_shortcut().unregister(old);
+        }
+        let mut c = state.config.lock().map_err(err)?;
+        c.capture_registered = None;
+        c.capture_shortcut.clear();
+        c.capture_shortcut_error = None;
+        return Ok(String::new());
+    }
+    let next: Shortcut = trimmed
+        .parse()
+        .map_err(|_| "快捷键格式无效，例如 Ctrl+Alt+Shift+C".to_string())?;
+    if !next
+        .mods
+        .intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER)
+    {
+        return Err("快捷键至少需要 Ctrl、Alt 或 Win 中的一个修饰键".into());
+    }
+    if main_reg == Some(next) {
+        return Err("该快捷键已用于主呼出，请换一组再试。".into());
+    }
+    if old == Some(next) {
+        return Ok(state.config.lock().map_err(err)?.capture_shortcut.clone());
+    }
+    app.global_shortcut().register(next).map_err(|_| {
+        "这个快捷键已被占用或无法注册。原有快捷键仍然保留，可换一组再试。".to_string()
+    })?;
+    let saved = trimmed.clone();
+    if let Err(e) = state
+        .db
+        .call(move |s| s.set_setting("capture_shortcut", &saved))
+        .await
+    {
+        let _ = app.global_shortcut().unregister(next);
+        return Err(e);
+    }
+    if let Some(old) = old {
+        let _ = app.global_shortcut().unregister(old);
+    }
+    let mut c = state.config.lock().map_err(err)?;
+    c.capture_registered = Some(next);
+    c.capture_shortcut = trimmed.clone();
+    c.capture_shortcut_error = None;
+    Ok(trimmed)
+}
+#[tauri::command]
+fn open_external_url(url: String) -> Result<()> {
+    external_url::open_http_url(&url)
+}
+#[tauri::command]
+fn cancel_history_search(state: State<'_, Desktop>) -> Result<()> {
+    state.db.cancel_history_search();
+    Ok(())
+}
+#[tauri::command]
+fn recall_trace_mark(app: AppHandle, id: u64, stage: String) -> Result<()> {
+    let stage = match stage.as_str() {
+        "editor_ready" => recall_trace::RecallStage::EditorReady,
+        "first_input" => recall_trace::RecallStage::FirstInput,
+        _ => return Err("未知的呼出追踪阶段".into()),
+    };
+    if let Ok(mut trace) = app.state::<Mutex<recall_trace::RecallTrace>>().lock() {
+        trace.mark(id, stage);
+    }
+    Ok(())
+}
+#[tauri::command]
+fn recall_trace_snapshot(app: AppHandle) -> Result<serde_json::Value> {
+    let trace_state = app.state::<Mutex<recall_trace::RecallTrace>>();
+    let trace = trace_state.lock().map_err(err)?;
+    Ok(match trace.snapshot() {
+        Some((id, timings)) => serde_json::json!({ "id": id, "timings": timings }),
+        None => serde_json::Value::Null,
+    })
+}
+#[tauri::command]
+async fn capture_clipboard(app: AppHandle, state: State<'_, Desktop>) -> Result<serde_json::Value> {
+    let clipped = capture::read_clipboard_text()?;
+    let val = state
+        .db
+        .request(Request::AppendScratchpad { text: clipped })
+        .await?;
+    let _ = app.emit("scratchpad-appended", val.clone());
+    Ok(val)
+}
+#[tauri::command]
+async fn refresh_tray(
+    app: AppHandle,
+    state: State<'_, Desktop>,
+    locale: Option<String>,
+) -> Result<()> {
+    let (effective_locale, pinned) = {
+        let mut c = state.config.lock().map_err(err)?;
+        if let Some(loc) = locale {
+            c.locale = loc;
+        }
+        (c.locale.clone(), c.pinned)
+    };
+    let notes = state
+        .db
+        .request(Request::ListNotes {
+            query: String::new(),
+            deleted: false,
+        })
+        .await?;
+    let recent: Vec<tray_menu::TrayRecentNote> = notes
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(5)
+        .filter_map(|v| {
+            Some(tray_menu::TrayRecentNote {
+                id: v.get("id")?.as_str()?.to_string(),
+                title: v.get("title")?.as_str()?.to_string(),
+            })
+        })
+        .collect();
+    let (menu, pin) = tray_menu::build_tray_menu(&app, &effective_locale, pinned, &recent)?;
+    if let Some(tray) = app.tray_by_id("main-tray") {
+        tray.set_menu(Some(menu)).map_err(err)?;
+        *state.pin_menu.lock().map_err(err)? = pin;
+    }
+    Ok(())
+}
+#[tauri::command]
+async fn hot_backup(
+    state: State<'_, Desktop>,
+    dest_path: Option<String>,
+) -> Result<serde_json::Value> {
+    let src = state.db.path().to_path_buf();
+    let dest = match dest_path.filter(|p| !p.trim().is_empty()) {
+        Some(p) => PathBuf::from(p),
+        None => state
+            .data_dir
+            .join("backups")
+            .join(format!("jotmori-backup-{}.db", timestamp_slug())),
+    };
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        maintenance::hot_backup(&src, &dest, 64, None)
+    })
+    .await
+    .map_err(err)??;
+    serde_json::to_value(report).map_err(err)
+}
+#[tauri::command]
+async fn restore_backup(
+    state: State<'_, Desktop>,
+    backup_path: String,
+    target_dir: Option<String>,
+) -> Result<serde_json::Value> {
+    let backup = PathBuf::from(backup_path.trim());
+    let dest_dir = match target_dir.filter(|p| !p.trim().is_empty()) {
+        Some(p) => PathBuf::from(p),
+        None => state
+            .data_dir
+            .join("restored")
+            .join(format!("restore-{}", timestamp_slug())),
+    };
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        maintenance::restore_backup_to_dir(&backup, &dest_dir)
+    })
+    .await
+    .map_err(err)??;
+    serde_json::to_value(report).map_err(err)
+}
+#[tauri::command]
+async fn export_note_markdown(
+    state: State<'_, Desktop>,
+    note_id: String,
+    dest_path: Option<String>,
+) -> Result<serde_json::Value> {
+    let src = state.db.path().to_path_buf();
+    let dest = match dest_path.filter(|p| !p.trim().is_empty()) {
+        Some(p) => PathBuf::from(p),
+        None => {
+            let short: String = note_id.chars().take(8).collect();
+            state
+                .data_dir
+                .join("exports")
+                .join(format!("note-{short}-{}.md", timestamp_slug()))
+        }
+    };
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        let conn = notes_core::Store::open_readonly(&src)?;
+        maintenance::export_note_markdown(&conn, &note_id, &dest)
+    })
+    .await
+    .map_err(err)??;
+    serde_json::to_value(report).map_err(err)
+}
+#[tauri::command]
+async fn export_all_zip(
+    state: State<'_, Desktop>,
+    include_deleted: bool,
+    dest_path: Option<String>,
+) -> Result<serde_json::Value> {
+    let src = state.db.path().to_path_buf();
+    let dest = match dest_path.filter(|p| !p.trim().is_empty()) {
+        Some(p) => PathBuf::from(p),
+        None => state
+            .data_dir
+            .join("exports")
+            .join(format!("jotmori-export-{}.zip", timestamp_slug())),
+    };
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        let conn = notes_core::Store::open_readonly(&src)?;
+        maintenance::export_all_zip(&conn, &dest, include_deleted)
+    })
+    .await
+    .map_err(err)??;
+    serde_json::to_value(report).map_err(err)
+}
 const AUTOSTART_FLAG: &str = "--autostart";
 
 #[derive(Debug, PartialEq)]
@@ -177,6 +461,10 @@ fn resolve_startup_state(
                 pinned: false,
                 autostart: false,
                 active_id: String::new(),
+                locale: "system".into(),
+                font_size: 16,
+                capture_shortcut: String::new(),
+                scratchpad_id: String::new(),
             },
             StartupAutostartPolicy::PreserveExisting(format!(
                 "无法读取开机启动设置，已保留系统当前状态：{e}"
@@ -229,11 +517,11 @@ fn apply_autostart(app: &AppHandle, enable: bool) -> Result<()> {
 fn ensure_hidden_login_flag(app_name: &str) -> Result<()> {
     #[cfg(windows)]
     {
-        return patch_windows_login_command(app_name);
+        patch_windows_login_command(app_name)
     }
     #[cfg(target_os = "linux")]
     {
-        return patch_linux_login_command(app_name);
+        patch_linux_login_command(app_name)
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
@@ -411,12 +699,53 @@ async fn persist_geometry(app: &AppHandle) -> Result<()> {
         .await
 }
 fn show(app: &AppHandle) -> Result<()> {
+    show_with_instant(app, Instant::now())
+}
+fn show_with_instant(app: &AppHandle, received: Instant) -> Result<()> {
     let w = window(app)?;
-    w.unminimize().map_err(err)?;
-    fit_window(&w, &read_geometry(&w)?)?;
-    w.show().map_err(err)?;
-    w.set_focus().map_err(err)?;
-    app.emit("focus-editor", ()).map_err(err)
+    let id = {
+        let trace_state = app.state::<Mutex<recall_trace::RecallTrace>>();
+        let mut trace = trace_state.lock().map_err(err)?;
+        trace.begin(received)
+    };
+    recall_trace::fast_show(&w, id, geometry_seq, fit_current)
+}
+fn trigger_capture_clipboard(app: &AppHandle) {
+    let prev_fg = capture::capture_foreground_window();
+    let was_focused = window(app)
+        .ok()
+        .and_then(|w| Some(w.is_visible().ok()? && w.is_focused().ok()?))
+        .unwrap_or(false);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let clipped = match capture::read_clipboard_text() {
+            Ok(text) if !text.trim().is_empty() => text,
+            Ok(_) => {
+                report(&app, "剪贴板中没有可追加的文本。");
+                return;
+            }
+            Err(e) => {
+                report(&app, format!("无法读取剪贴板：{e}"));
+                return;
+            }
+        };
+        let state = app.state::<Desktop>();
+        match state
+            .db
+            .request(Request::AppendScratchpad { text: clipped })
+            .await
+        {
+            Ok(val) => {
+                let _ = app.emit("scratchpad-appended", val);
+                if !was_focused {
+                    capture::restore_foreground_window(&prev_fg);
+                }
+            }
+            Err(e) => {
+                report(&app, format!("速记写入失败：{e}"));
+            }
+        }
+    });
 }
 fn report(app: &AppHandle, message: impl std::fmt::Display) {
     // Errors contain no note bodies. Keep the window available for recovery.
@@ -502,12 +831,33 @@ pub fn run() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
+                    let received = Instant::now();
                     let Some(state) = app.try_state::<Desktop>() else {
                         return;
                     };
-                    if state.config.lock().ok().and_then(|c| c.registered).as_ref()
-                        != Some(shortcut)
-                    {
+                    let (is_main, is_capture) = state
+                        .config
+                        .lock()
+                        .ok()
+                        .map(|c| {
+                            (
+                                c.registered.as_ref() == Some(shortcut),
+                                c.capture_registered.as_ref() == Some(shortcut),
+                            )
+                        })
+                        .unwrap_or((false, false));
+                    if is_capture {
+                        if event.state() == ShortcutState::Released {
+                            state.capture_hotkey_down.store(false, Ordering::SeqCst);
+                            return;
+                        }
+                        if state.capture_hotkey_down.swap(true, Ordering::SeqCst) {
+                            return;
+                        }
+                        trigger_capture_clipboard(app);
+                        return;
+                    }
+                    if !is_main {
                         return;
                     }
                     if event.state() == ShortcutState::Released {
@@ -522,7 +872,7 @@ pub fn run() {
                     }) {
                         Ok(true) => request_lifecycle(app, "hide"),
                         Ok(false) => {
-                            if let Err(e) = show(app) {
+                            if let Err(e) = show_with_instant(app, received) {
                                 report(app, e);
                             }
                         }
@@ -532,17 +882,45 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
-            let path = app.path().app_local_data_dir()?.join("notes.db");
+            let data_dir = app.path().app_local_data_dir()?;
+            let path = data_dir.join("notes.db");
             let db = Database::new(path.clone());
             let settings_res = tauri::async_runtime::block_on(db.call(|s| s.settings()));
             let geometry_res = tauri::async_runtime::block_on(db.call(|s| s.geometry()));
+            let sqlite_version = tauri::async_runtime::block_on(db.call(|s| s.sqlite_version()))
+                .unwrap_or_else(|_| {
+                    let (maj, min, pat) = notes_core::sqlite_version_tuple();
+                    format!("{maj}.{min}.{pat}")
+                });
             let (settings, geometry, policy, startup_notice) =
                 resolve_startup_state(settings_res, geometry_res);
-            let pin_menu =
-                CheckMenuItem::with_id(app, "pin", "置顶", true, settings.pinned, None::<&str>)?;
-            let open = MenuItem::with_id(app, "open", "打开 Jotmori", true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &pin_menu, &quit])?;
+            let recent: Vec<tray_menu::TrayRecentNote> =
+                tauri::async_runtime::block_on(db.request(Request::ListNotes {
+                    query: String::new(),
+                    deleted: false,
+                }))
+                .ok()
+                .and_then(|v| {
+                    v.as_array().map(|arr| {
+                        arr.iter()
+                            .take(5)
+                            .filter_map(|item| {
+                                Some(tray_menu::TrayRecentNote {
+                                    id: item.get("id")?.as_str()?.to_string(),
+                                    title: item.get("title")?.as_str()?.to_string(),
+                                })
+                            })
+                            .collect()
+                    })
+                })
+                .unwrap_or_default();
+            let (menu, pin_menu) = tray_menu::build_tray_menu(
+                app.handle(),
+                &settings.locale,
+                settings.pinned,
+                &recent,
+            )
+            .map_err(std::io::Error::other)?;
             let parsed = settings.shortcut.parse::<Shortcut>();
             let (registered, shortcut_error) = match parsed {
                 Ok(s) => match app.global_shortcut().register(s) {
@@ -557,12 +935,32 @@ pub fn run() {
                 },
                 Err(_) => (None, Some("保存的快捷键格式无效，请在设置中更换。".into())),
             };
+            let (capture_registered, capture_shortcut_error) =
+                if settings.capture_shortcut.trim().is_empty() {
+                    (None, None)
+                } else {
+                    match settings.capture_shortcut.parse::<Shortcut>() {
+                        Ok(s) if registered != Some(s) => match app.global_shortcut().register(s) {
+                            Ok(()) => (Some(s), None),
+                            Err(_) => (
+                                None,
+                                Some(format!(
+                                    "速记快捷键 {} 已被占用，请在设置中更换。",
+                                    settings.capture_shortcut
+                                )),
+                            ),
+                        },
+                        _ => (None, Some("保存的速记快捷键无效或与主快捷键冲突。".into())),
+                    }
+                };
             let autostart_error = match policy {
                 StartupAutostartPolicy::Apply(enable) => {
                     apply_autostart(app.handle(), enable).err()
                 }
                 StartupAutostartPolicy::PreserveExisting(msg) => Some(msg),
             };
+            app.manage(Mutex::new(recall_trace::RecallTrace::default()));
+            app.manage(Mutex::new(recall_trace::GeometryGuard::default()));
             app.manage(Desktop {
                 db,
                 config: Mutex::new(Config {
@@ -570,42 +968,64 @@ pub fn run() {
                     shortcut: settings.shortcut,
                     registered,
                     shortcut_error,
+                    capture_shortcut: settings.capture_shortcut,
+                    capture_registered,
+                    capture_shortcut_error,
                     autostart: settings.autostart,
                     autostart_error,
+                    locale: settings.locale,
                 }),
                 settings_lock: tauri::async_runtime::Mutex::new(()),
-                pin_menu,
+                pin_menu: Mutex::new(pin_menu),
                 boot_ready: AtomicBool::new(false),
                 startup_notice,
                 lifecycle_pending: AtomicBool::new(false),
                 exit_allowed: AtomicBool::new(false),
                 hotkey_down: AtomicBool::new(false),
+                capture_hotkey_down: AtomicBool::new(false),
                 geometry_seq: AtomicU64::new(0),
                 data_path: path.to_string_lossy().into(),
+                data_dir,
+                sqlite_version,
             });
             TrayIconBuilder::with_id("main-tray")
                 .icon(app.default_window_icon().ok_or("missing app icon")?.clone())
                 .tooltip("Jotmori · 随手记")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "open" => {
-                        if let Err(e) = show(app) {
-                            report(app, e);
-                        }
+                .on_menu_event(|app, event| {
+                    let id = event.id.as_ref();
+                    if let Some(note_id) = tray_menu::recent_note_id(id) {
+                        let _ = show(app);
+                        let _ = app.emit("tray-open-note", note_id.to_string());
+                        return;
                     }
-                    "quit" => request_lifecycle(app, "quit"),
-                    "pin" => {
-                        let app = app.clone();
-                        tauri::async_runtime::spawn(async move {
-                            let state = app.state::<Desktop>();
-                            let value = state.config.lock().map(|c| !c.pinned).unwrap_or(false);
-                            if let Err(e) = set_pinned(app.clone(), state, value).await {
-                                report(&app, e);
+                    match id {
+                        tray_menu::MENU_OPEN => {
+                            if let Err(e) = show(app) {
+                                report(app, e);
                             }
-                        });
+                        }
+                        tray_menu::MENU_NEW_NOTE => {
+                            if let Err(e) = show(app) {
+                                report(app, e);
+                            }
+                            let _ = app.emit("tray-new-note", ());
+                        }
+                        tray_menu::MENU_CAPTURE_CLIPBOARD => trigger_capture_clipboard(app),
+                        tray_menu::MENU_QUIT => request_lifecycle(app, "quit"),
+                        tray_menu::MENU_PIN => {
+                            let app = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let state = app.state::<Desktop>();
+                                let value = state.config.lock().map(|c| !c.pinned).unwrap_or(false);
+                                if let Err(e) = set_pinned(app.clone(), state, value).await {
+                                    report(&app, e);
+                                }
+                            });
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
                     if matches!(
@@ -623,11 +1043,12 @@ pub fn run() {
                 })
                 .build(app)?;
             let w = app.get_webview_window("main").ok_or("missing window")?;
+            windows_dwm::apply_window_style(&w);
             w.set_always_on_top(settings.pinned)?;
             if let Some(g) = geometry {
                 w.set_size(tauri::LogicalSize::new(g.width, g.height))?;
                 w.set_position(tauri::PhysicalPosition::new(g.x, g.y))?;
-                fit_window(&w, &g)?;
+                let _ = recall_trace::fit_if_needed(&w, geometry_seq, fit_current);
             }
             // Manual launches open the note. Login launches stay in the tray until summoned.
             if !launched_by_autostart(std::env::args()) {
@@ -660,8 +1081,19 @@ pub fn run() {
             windows_memory::set_memory_idle,
             set_pinned,
             set_shortcut,
+            set_capture_shortcut,
             set_autostart,
-            window_action
+            window_action,
+            open_external_url,
+            cancel_history_search,
+            recall_trace_mark,
+            recall_trace_snapshot,
+            capture_clipboard,
+            refresh_tray,
+            hot_backup,
+            restore_backup,
+            export_note_markdown,
+            export_all_zip
         ])
         .build(tauri::generate_context!())
         .expect("无法启动 Jotmori")
@@ -689,6 +1121,10 @@ mod tests {
             pinned: true,
             autostart,
             active_id: "last-note".into(),
+            locale: "system".into(),
+            font_size: 16,
+            capture_shortcut: String::new(),
+            scratchpad_id: String::new(),
         }
     }
 

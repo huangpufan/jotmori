@@ -2,7 +2,7 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -47,6 +47,12 @@ pub struct Version {
     pub created_at: i64,
     pub reason: String,
 }
+fn default_locale() -> String {
+    "system".into()
+}
+fn default_font_size() -> i64 {
+    16
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Settings {
     pub theme: String,
@@ -54,6 +60,14 @@ pub struct Settings {
     pub pinned: bool,
     pub autostart: bool,
     pub active_id: String,
+    #[serde(default = "default_locale")]
+    pub locale: String,
+    #[serde(default = "default_font_size")]
+    pub font_size: i64,
+    #[serde(default)]
+    pub capture_shortcut: String,
+    #[serde(default)]
+    pub scratchpad_id: String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Geometry {
@@ -120,9 +134,55 @@ pub enum Request {
     SetTheme {
         theme: String,
     },
+    SetLocale {
+        locale: String,
+    },
+    SetFontSize {
+        font_size: i64,
+    },
+    SetStarred {
+        id: String,
+        starred: bool,
+    },
+    SearchNotes {
+        query: String,
+        deleted: bool,
+        #[serde(default)]
+        tag: Option<String>,
+        #[serde(default)]
+        starred_only: bool,
+        #[serde(default)]
+        limit: Option<usize>,
+    },
+    ListTags,
+    SearchHistory {
+        query: String,
+        #[serde(default)]
+        limit: Option<usize>,
+    },
+    RestoreVersionAsNewNote {
+        id: String,
+        version_id: i64,
+    },
+    PurgeNote {
+        id: String,
+    },
+    EmptyTrash {
+        expected_ids: Vec<String>,
+    },
+    ImportFiles {
+        files: Vec<crate::maintenance::ImportInput>,
+        policy: crate::maintenance::ImportConflictPolicy,
+    },
+    IntegrityCheck,
+    Vacuum,
+    AppendScratchpad {
+        text: String,
+    },
 }
 
 pub struct Store {
+    path: PathBuf,
     conn: Connection,
 }
 impl Store {
@@ -138,7 +198,19 @@ impl Store {
         crate::schema::initialize(&mut conn, path)?;
         conn.execute_batch("PRAGMA journal_mode=WAL;")
             .map_err(db_error)?;
-        Ok(Self { conn })
+        Ok(Self {
+            path: path.to_path_buf(),
+            conn,
+        })
+    }
+    pub fn conn(&self) -> &Connection {
+        &self.conn
+    }
+    pub fn conn_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+    pub fn path(&self) -> &Path {
+        &self.path
     }
     pub fn open_readonly(path: &Path) -> Result<Connection> {
         let conn = Connection::open_with_flags(
@@ -316,6 +388,84 @@ impl Store {
                 self.set_setting("theme", &theme)?;
                 Ok(Value::Null)
             }
+            Request::SetLocale { locale } => {
+                if !["system", "zh-CN", "en-US"].contains(&locale.as_str()) {
+                    return Err("未知的语言设置".into());
+                }
+                self.set_setting("locale", &locale)?;
+                Ok(Value::Null)
+            }
+            Request::SetFontSize { font_size } => {
+                if !(12..=28).contains(&font_size) {
+                    return Err("字体大小超出允许范围（12–28px）".into());
+                }
+                self.set_setting("font_size", &font_size.to_string())?;
+                Ok(Value::Null)
+            }
+            Request::SetStarred { id, starred } => {
+                self.live(&id)?;
+                self.conn
+                    .execute(
+                        "UPDATE notes SET starred=?1 WHERE id=?2 AND deleted_at IS NULL",
+                        params![starred, id],
+                    )
+                    .map_err(db_error)?;
+                Ok(json!(self.get(&id)?))
+            }
+            Request::SearchNotes {
+                query,
+                deleted,
+                tag,
+                starred_only,
+                limit,
+            } => {
+                let params = crate::search::SearchParams {
+                    query,
+                    deleted,
+                    tag,
+                    starred_only,
+                    limit,
+                };
+                Ok(json!(crate::search::search_notes(&self.conn, &params)?))
+            }
+            Request::ListTags => Ok(json!(crate::search::list_tags(&self.conn)?)),
+            Request::SearchHistory { query, limit } => Ok(json!(crate::search::search_history(
+                &self.conn,
+                &query,
+                limit.unwrap_or(50),
+                None,
+            )?)),
+            Request::RestoreVersionAsNewNote { id, version_id } => {
+                let note = crate::maintenance::restore_version_as_new_note(
+                    &mut self.conn,
+                    &id,
+                    version_id,
+                )?;
+                self.set_setting("active_id", &note.id)?;
+                Ok(json!(note))
+            }
+            Request::PurgeNote { id } => Ok(json!(crate::maintenance::purge_trashed_note(
+                &mut self.conn,
+                &id
+            )?)),
+            Request::EmptyTrash { expected_ids } => Ok(json!(crate::maintenance::empty_trash(
+                &mut self.conn,
+                &expected_ids
+            )?)),
+            Request::ImportFiles { files, policy } => Ok(json!(crate::maintenance::import_files(
+                &mut self.conn,
+                &files,
+                policy
+            )?)),
+            Request::IntegrityCheck => Ok(json!(crate::maintenance::integrity_check(
+                &self.conn, &self.path
+            )?)),
+            Request::Vacuum => Ok(json!(crate::maintenance::vacuum_database(
+                &mut self.conn,
+                &self.path,
+                None
+            )?)),
+            Request::AppendScratchpad { text } => self.append_scratchpad(&text),
         }
     }
     pub fn get(&self, id: &str) -> Result<Note> {
@@ -380,13 +530,75 @@ impl Store {
     pub fn version(&self, id: &str, version_id: i64) -> Result<Version> {
         self.conn.query_row("SELECT id,note_id,content,created_at,reason FROM versions WHERE note_id=?1 AND id=?2",params![id,version_id],read_version).optional().map_err(db_error)?.ok_or_else(|| "找不到这个版本，可能已超出最近 200 个版本的保留范围".into())
     }
+    pub fn append_scratchpad(&mut self, clipped: &str) -> Result<Value> {
+        let normalized = clipped.replace("\r\n", "\n").replace('\r', "\n");
+        let trimmed = normalized.trim();
+        if trimmed.is_empty() {
+            return Err("剪贴板中没有可追加的文本".into());
+        }
+        let tx = self.conn.transaction().map_err(db_error)?;
+        let existing_id: Option<String> = tx
+            .query_row(
+                "SELECT value FROM settings WHERE key='scratchpad_id'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_error)?;
+        let (mut note, created) = match existing_id
+            .filter(|id| !id.is_empty())
+            .and_then(|id| read_note(&tx, &id).ok())
+            .filter(|n| n.deleted_at.is_none())
+        {
+            Some(n) => (n, false),
+            None => {
+                let n = insert_note(&tx)?;
+                tx.execute(
+                    "INSERT INTO settings(key,value) VALUES('scratchpad_id',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    [&n.id],
+                )
+                .map_err(db_error)?;
+                (n, true)
+            }
+        };
+        let next_content = if note.content.trim().is_empty() {
+            trimmed.to_string()
+        } else if note.content.ends_with("\n\n") {
+            format!("{}{}", note.content, trimmed)
+        } else if note.content.ends_with('\n') {
+            format!("{}\n{}", note.content, trimmed)
+        } else {
+            format!("{}\n\n{}", note.content, trimmed)
+        };
+        let (title, preview) = compute_title_and_preview(&next_content);
+        note.content = next_content;
+        note.revision += 1;
+        note.updated_at = now().max(note.updated_at + 1);
+        tx.execute(
+            "UPDATE notes SET content=?1, revision=?2, updated_at=?3, title=?4, preview=?5 WHERE id=?6",
+            params![note.content, note.revision, note.updated_at, title, preview, note.id],
+        )
+        .map_err(db_error)?;
+        snapshot(&tx, &note, "capture")?;
+        tx.commit().map_err(db_error)?;
+        Ok(json!({ "note": note, "created": created }))
+    }
     pub fn settings(&self) -> Result<Settings> {
+        let font_size = self
+            .setting("font_size")?
+            .and_then(|v| v.parse::<i64>().ok())
+            .map(|n| n.clamp(12, 28))
+            .unwrap_or(16);
         Ok(Settings {
             theme: self.setting("theme")?.unwrap_or("system".into()),
             shortcut: self.setting("shortcut")?.unwrap_or("Ctrl+Alt+N".into()),
             pinned: self.setting("pinned")?.as_deref() == Some("true"),
             autostart: self.setting("autostart")?.as_deref() == Some("true"),
             active_id: self.setting("active_id")?.unwrap_or_default(),
+            locale: self.setting("locale")?.unwrap_or_else(default_locale),
+            font_size,
+            capture_shortcut: self.setting("capture_shortcut")?.unwrap_or_default(),
+            scratchpad_id: self.setting("scratchpad_id")?.unwrap_or_default(),
         })
     }
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
@@ -448,27 +660,66 @@ pub(super) fn list_notes(conn: &Connection, query: &str, deleted: bool) -> Resul
     } else {
         ("deleted_at IS NULL", "starred DESC, updated_at DESC, id")
     };
-    let search = if query.is_empty() {
-        ""
-    } else {
-        " AND instr(lower(content), lower(?1)) > 0"
-    };
-    let sql = format!("SELECT id, title, preview, updated_at, deleted_at, starred FROM notes WHERE {scope}{search} ORDER BY {order}");
-    let mut stmt = conn.prepare_cached(&sql).map_err(db_error)?;
-    let bind = rusqlite::params_from_iter((!query.is_empty()).then_some(query));
-    let rows = stmt
-        .query_map(bind, |r| {
-            Ok(Summary {
-                id: r.get(0)?,
-                title: r.get(1)?,
-                preview: r.get(2)?,
-                updated_at: r.get(3)?,
-                deleted_at: r.get(4)?,
-                starred: r.get(5)?,
+    if query.is_empty() {
+        let sql = format!("SELECT id, title, preview, updated_at, deleted_at, starred FROM notes WHERE {scope} ORDER BY {order}");
+        let mut stmt = conn.prepare_cached(&sql).map_err(db_error)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(Summary {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    preview: r.get(2)?,
+                    updated_at: r.get(3)?,
+                    deleted_at: r.get(4)?,
+                    starred: r.get(5)?,
+                })
             })
-        })
+            .map_err(db_error)?;
+        return rows.collect::<rusqlite::Result<_>>().map_err(db_error);
+    }
+    let (filter, arg, sql_is_exact, mut matches) = crate::search::sql_filter_and_match(query);
+    if sql_is_exact {
+        let sql = format!("SELECT id, title, preview, updated_at, deleted_at, starred FROM notes WHERE {scope}{filter} ORDER BY {order}");
+        let mut stmt = conn.prepare_cached(&sql).map_err(db_error)?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(arg.as_deref()), |r| {
+                Ok(Summary {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    preview: r.get(2)?,
+                    updated_at: r.get(3)?,
+                    deleted_at: r.get(4)?,
+                    starred: r.get(5)?,
+                })
+            })
+            .map_err(db_error)?;
+        return rows.collect::<rusqlite::Result<_>>().map_err(db_error);
+    }
+    let sql = format!("SELECT id, title, preview, updated_at, deleted_at, starred, content FROM notes WHERE {scope}{filter} ORDER BY {order}");
+    let mut stmt = conn.prepare_cached(&sql).map_err(db_error)?;
+    let mut rows = stmt
+        .query(rusqlite::params_from_iter(arg.as_deref()))
         .map_err(db_error)?;
-    rows.collect::<rusqlite::Result<_>>().map_err(db_error)
+    let mut out = Vec::new();
+    while let Some(r) = rows.next().map_err(db_error)? {
+        let text = r
+            .get_ref(6)
+            .map_err(db_error)?
+            .as_str()
+            .map_err(|e| db_error(e.into()))?;
+        if !matches(text) {
+            continue;
+        }
+        out.push(Summary {
+            id: r.get(0).map_err(db_error)?,
+            title: r.get(1).map_err(db_error)?,
+            preview: r.get(2).map_err(db_error)?,
+            updated_at: r.get(3).map_err(db_error)?,
+            deleted_at: r.get(4).map_err(db_error)?,
+            starred: r.get(5).map_err(db_error)?,
+        });
+    }
+    Ok(out)
 }
 
 fn insert_note(tx: &Transaction<'_>) -> Result<Note> {

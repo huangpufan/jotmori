@@ -9,7 +9,27 @@ on:
 permissions:
   contents: read
 jobs:
+  quality:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install Rust checks
+        run: rustup component add rustfmt clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy -p notes-core --all-targets -- -D warnings
+      - run: npm ci
+      - run: npm run check
+      # vitest.config.ts currently discovers only top-level tests.
+      - run: npm test -- --config vite.config.ts tests/fuzz/state-machine.fuzz.test.ts
+      - run: npm test -- --config vite.config.ts tests/scale/editor-scale.test.ts
+      - run: npx playwright install --with-deps chromium
+      - run: npm run benchmark:markdown
   build:
+    needs: quality
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -22,10 +42,25 @@ jobs:
       - name: Build and test
         shell: pwsh
         run: ./scripts/build-windows.ps1
+      - name: Verify x64 installer size and SHA-256
+        id: installer
+        shell: pwsh
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $name = "jotmori_${version}_x64-setup.exe"
+          $installer = Get-Item -LiteralPath (Join-Path artifacts $name) -ErrorAction Stop
+          if ($installer.Length -le 0 -or $installer.Length -gt 2300000) {
+            throw "Installer size $($installer.Length) bytes, allowed range 1..2300000"
+          }
+          $actual = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $manifest = (Get-Content -LiteralPath "$($installer.FullName).sha256" -Raw -ErrorAction Stop).TrimEnd()
+          if ($manifest -cne "$actual  $name") { throw "SHA-256 manifest mismatch for $name" }
+          Write-Host "$name $($installer.Length) bytes SHA-256 $actual"
+          "path=artifacts/$name" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@v4
         with:
           name: jotmori-windows-x64
           path: |
-            artifacts/*-setup.exe
-            artifacts/*.sha256
+            ${{ steps.installer.outputs.path }}
+            ${{ steps.installer.outputs.path }}.sha256
           if-no-files-found: error

@@ -5,6 +5,7 @@ const paths: Record<string, string> = {
   check: '<path d="m5 12 4 4L19 6"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   pin: '<path d="m8 3 8 0-1 6 3 3v2H6v-2l3-3zM12 14v7"/>',
+  star: '<path d="m12 3 2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.8 6.2 20.9l1.1-6.5L2.6 9.8l6.5-.9z"/>',
   more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   history: '<path d="M4 9a8 8 0 1 1 0 6M4 3v6h6M12 7v5l3 2"/>',
@@ -14,5 +15,9 @@ const paths: Record<string, string> = {
   undo: '<path d="M4 4v6h6M4 10c3-6 14-6 15 2 1 6-5 9-10 7"/>',
   redo: '<path d="M20 4v6h-6M20 10C17 4 6 4 5 12c-1 6 5 9 10 7"/>',
   exit: '<path d="M10 4H5v16h5M10 12h11m-4-4 4 4-4 4"/>',
+  command: '<path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"/>',
+  find: '<circle cx="11" cy="11" r="6"/><path d="m20 20-4.3-4.3M8 11h6"/>',
+  download: '<path d="M12 3v12m-4-4 4 4 4-4M4 19h16"/>',
+  upload: '<path d="M12 15V3m-4 4 4-4 4 4M4 19h16"/>',
 };
 export const icon = (name: string) => `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">${paths[name] || ''}</svg>`;

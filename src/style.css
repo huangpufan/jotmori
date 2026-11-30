@@ -157,7 +157,7 @@ li > span.markdown-leaf { display: block; }
 .markdown-table-wrap tr { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr)); }
 .markdown-table-wrap td, .markdown-table-wrap th { display: block; min-width: 0; }
 
-.markdown-block pre { position: relative; padding-top: 36px; }
+.markdown-block pre { position: relative; }
 .code-copy { position: absolute; top: 4px; right: 5px; width: 28px; height: 28px; border-radius: 4px; color: var(--muted); }
 .code-copy.copied { color: var(--blue); }
 .markdown-leaf:empty { min-height: 1lh; }
