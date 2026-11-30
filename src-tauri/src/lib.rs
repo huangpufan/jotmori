@@ -24,6 +24,8 @@ struct Desktop {
     config: Mutex<Config>,
     settings_lock: tauri::async_runtime::Mutex<()>,
     pin_menu: CheckMenuItem<tauri::Wry>,
+    boot_ready: AtomicBool,
+    startup_notice: Option<String>,
     lifecycle_pending: AtomicBool,
     exit_allowed: AtomicBool,
     hotkey_down: AtomicBool,
@@ -55,8 +57,20 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 
 #[tauri::command]
-async fn data(state: State<'_, Desktop>, request: Request) -> Result<serde_json::Value> {
-    state.db.request(request).await
+async fn data(
+    app: AppHandle,
+    state: State<'_, Desktop>,
+    request: Request,
+) -> Result<serde_json::Value> {
+    let bootstrap = matches!(request, Request::Bootstrap);
+    let response = state.db.request(request).await?;
+    if bootstrap {
+        state.boot_ready.store(true, Ordering::SeqCst);
+        if let Some(notice) = &state.startup_notice {
+            let _ = app.emit("desktop-error", notice);
+        }
+    }
+    Ok(response)
 }
 #[tauri::command]
 fn desktop_info(state: State<'_, Desktop>) -> Result<DesktopInfo> {
@@ -135,6 +149,46 @@ async fn set_shortcut(app: AppHandle, state: State<'_, Desktop>, value: String) 
     Ok(value)
 }
 const AUTOSTART_FLAG: &str = "--autostart";
+
+#[derive(Debug, PartialEq)]
+enum StartupAutostartPolicy {
+    Apply(bool),
+    PreserveExisting(String),
+}
+
+fn resolve_startup_state(
+    settings_res: Result<Settings>,
+    geometry_res: Result<Option<Geometry>>,
+) -> (
+    Settings,
+    Option<Geometry>,
+    StartupAutostartPolicy,
+    Option<String>,
+) {
+    let (settings, policy) = match settings_res {
+        Ok(s) => {
+            let policy = StartupAutostartPolicy::Apply(s.autostart);
+            (s, policy)
+        }
+        Err(e) => (
+            Settings {
+                theme: "system".into(),
+                shortcut: "Ctrl+Alt+N".into(),
+                pinned: false,
+                autostart: false,
+                active_id: String::new(),
+            },
+            StartupAutostartPolicy::PreserveExisting(format!(
+                "无法读取开机启动设置，已保留系统当前状态：{e}"
+            )),
+        ),
+    };
+    let (geometry, notice) = match geometry_res {
+        Ok(g) => (g, None),
+        Err(e) => (None, Some(format!("无法恢复窗口位置，已使用默认位置：{e}"))),
+    };
+    (settings, geometry, policy, notice)
+}
 
 fn launched_by_autostart(args: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
     args.into_iter().any(|arg| arg.as_ref() == AUTOSTART_FLAG)
@@ -265,6 +319,8 @@ async fn set_autostart(app: AppHandle, state: State<'_, Desktop>, value: bool) -
 enum WindowAction {
     Hide,
     Quit,
+    #[serde(alias = "quit_without_session")]
+    ForceQuit,
     Show,
     Drag,
     Cancel,
@@ -276,16 +332,20 @@ async fn window_action(
     action: WindowAction,
 ) -> Result<()> {
     match action {
+        WindowAction::ForceQuit => {
+            let _ = persist_geometry(&app).await;
+            allow_exit(&app, &state);
+            Ok(())
+        }
         WindowAction::Hide | WindowAction::Quit => {
             // The webview has drained its saves and snapshots; commit window state before acting.
             persist_geometry(&app).await?;
             if matches!(action, WindowAction::Quit) {
-                state.exit_allowed.store(true, Ordering::SeqCst);
-                app.exit(0);
+                allow_exit(&app, &state);
             } else {
                 window(&app)?.hide().map_err(err)?;
+                state.lifecycle_pending.store(false, Ordering::SeqCst);
             }
-            state.lifecycle_pending.store(false, Ordering::SeqCst);
             Ok(())
         }
         WindowAction::Show => show(&app),
@@ -363,10 +423,20 @@ fn report(app: &AppHandle, message: impl std::fmt::Display) {
     let _ = show(app);
     let _ = app.emit("desktop-error", message.to_string());
 }
+fn allow_exit(app: &AppHandle, state: &Desktop) {
+    state.exit_allowed.store(true, Ordering::SeqCst);
+    state.lifecycle_pending.store(false, Ordering::SeqCst);
+    app.exit(0);
+}
 fn request_lifecycle(app: &AppHandle, action: &str) {
     let Some(state) = app.try_state::<Desktop>() else {
         return;
     };
+    // The editor can receive a note only after bootstrap succeeds.
+    if action == "quit" && !state.boot_ready.load(Ordering::SeqCst) {
+        allow_exit(app, &state);
+        return;
+    }
     if state.lifecycle_pending.swap(true, Ordering::SeqCst) && action != "quit" {
         return;
     }
@@ -377,8 +447,12 @@ fn request_lifecycle(app: &AppHandle, action: &str) {
         }
     }
     if let Err(e) = app.emit("lifecycle-request", action) {
-        state.lifecycle_pending.store(false, Ordering::SeqCst);
-        report(app, e);
+        if action == "quit" {
+            allow_exit(app, &state);
+        } else {
+            state.lifecycle_pending.store(false, Ordering::SeqCst);
+            report(app, e);
+        }
     }
 }
 fn geometry_changed(app: &AppHandle) {
@@ -460,18 +534,10 @@ pub fn run() {
         .setup(|app| {
             let path = app.path().app_local_data_dir()?.join("notes.db");
             let db = Database::new(path.clone());
-            let initial =
-                tauri::async_runtime::block_on(db.call(|s| Ok((s.settings()?, s.geometry()?))));
-            let (settings, geometry) = initial.unwrap_or((
-                Settings {
-                    theme: "system".into(),
-                    shortcut: "Ctrl+Alt+N".into(),
-                    pinned: false,
-                    autostart: false,
-                    active_id: String::new(),
-                },
-                None,
-            ));
+            let settings_res = tauri::async_runtime::block_on(db.call(|s| s.settings()));
+            let geometry_res = tauri::async_runtime::block_on(db.call(|s| s.geometry()));
+            let (settings, geometry, policy, startup_notice) =
+                resolve_startup_state(settings_res, geometry_res);
             let pin_menu =
                 CheckMenuItem::with_id(app, "pin", "置顶", true, settings.pinned, None::<&str>)?;
             let open = MenuItem::with_id(app, "open", "打开 Jotmori", true, None::<&str>)?;
@@ -491,7 +557,12 @@ pub fn run() {
                 },
                 Err(_) => (None, Some("保存的快捷键格式无效，请在设置中更换。".into())),
             };
-            let autostart_error = apply_autostart(app.handle(), settings.autostart).err();
+            let autostart_error = match policy {
+                StartupAutostartPolicy::Apply(enable) => {
+                    apply_autostart(app.handle(), enable).err()
+                }
+                StartupAutostartPolicy::PreserveExisting(msg) => Some(msg),
+            };
             app.manage(Desktop {
                 db,
                 config: Mutex::new(Config {
@@ -504,6 +575,8 @@ pub fn run() {
                 }),
                 settings_lock: tauri::async_runtime::Mutex::new(()),
                 pin_menu,
+                boot_ready: AtomicBool::new(false),
+                startup_notice,
                 lifecycle_pending: AtomicBool::new(false),
                 exit_allowed: AtomicBool::new(false),
                 hotkey_down: AtomicBool::new(false),
@@ -564,8 +637,16 @@ pub fn run() {
         })
         .on_window_event(|w, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {
+                // An ordinary close hides a live session after its saves drain.
+                let Some(state) = w.try_state::<Desktop>() else {
+                    return;
+                };
                 api.prevent_close();
-                request_lifecycle(w.app_handle(), "hide");
+                if state.boot_ready.load(Ordering::SeqCst) {
+                    request_lifecycle(w.app_handle(), "hide");
+                } else {
+                    allow_exit(w.app_handle(), &state);
+                }
             }
             tauri::WindowEvent::Moved(_)
             | tauri::WindowEvent::Resized(_)
@@ -586,7 +667,10 @@ pub fn run() {
         .expect("无法启动 Jotmori")
         .run(|app, event| {
             if let tauri::RunEvent::ExitRequested { api, .. } = event {
-                if !app.state::<Desktop>().exit_allowed.load(Ordering::SeqCst) {
+                let Some(state) = app.try_state::<Desktop>() else {
+                    return;
+                };
+                if !state.exit_allowed.load(Ordering::SeqCst) {
                     api.prevent_exit();
                     request_lifecycle(app, "quit");
                 }
@@ -596,7 +680,76 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::launched_by_autostart;
+    use super::*;
+
+    fn saved_settings(autostart: bool) -> Settings {
+        Settings {
+            theme: "dark".into(),
+            shortcut: "Ctrl+Shift+J".into(),
+            pinned: true,
+            autostart,
+            active_id: "last-note".into(),
+        }
+    }
+
+    #[test]
+    fn corrupt_geometry_keeps_all_saved_settings() {
+        let saved = saved_settings(true);
+        let (settings, geometry, policy, notice) =
+            resolve_startup_state(Ok(saved.clone()), Err("invalid JSON".into()));
+        assert_eq!(
+            serde_json::to_value(settings).unwrap(),
+            serde_json::to_value(saved).unwrap()
+        );
+        assert!(geometry.is_none());
+        assert_eq!(policy, StartupAutostartPolicy::Apply(true));
+        assert!(notice.unwrap().contains("invalid JSON"));
+    }
+
+    #[test]
+    fn unreadable_settings_preserve_os_autostart_and_valid_geometry() {
+        let saved = Geometry {
+            x: 35,
+            y: -10,
+            width: 480.0,
+            height: 600.0,
+        };
+        let (settings, geometry, policy, notice) =
+            resolve_startup_state(Err("locked".into()), Ok(Some(saved.clone())));
+        assert_eq!(
+            policy,
+            StartupAutostartPolicy::PreserveExisting(
+                "无法读取开机启动设置，已保留系统当前状态：locked".into()
+            )
+        );
+        assert!(!settings.autostart);
+        assert_eq!(settings.shortcut, "Ctrl+Alt+N");
+        assert_eq!(
+            serde_json::to_value(geometry.unwrap()).unwrap(),
+            serde_json::to_value(saved).unwrap()
+        );
+        assert!(notice.is_none());
+    }
+
+    #[test]
+    fn readable_settings_apply_the_stored_autostart_choice() {
+        for enable in [false, true] {
+            let (_, _, policy, notice) =
+                resolve_startup_state(Ok(saved_settings(enable)), Ok(None));
+            assert_eq!(policy, StartupAutostartPolicy::Apply(enable));
+            assert!(notice.is_none());
+        }
+    }
+
+    #[test]
+    fn boot_failure_quit_actions_deserialize() {
+        for action in [r#""force_quit""#, r#""quit_without_session""#] {
+            assert!(matches!(
+                serde_json::from_str::<WindowAction>(action),
+                Ok(WindowAction::ForceQuit)
+            ));
+        }
+    }
 
     #[test]
     fn only_the_login_flag_keeps_the_window_hidden() {

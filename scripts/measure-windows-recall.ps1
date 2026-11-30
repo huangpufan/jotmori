@@ -263,7 +263,11 @@ function Arm-Trial([int]$trial) {
 $setup = @'
 (() => {
   const editor = document.querySelector('#editor'), label = document.querySelector('#save-label');
-  const saved = () => label.textContent === '\u5df2\u4fdd\u5b58';
+  const status = document.querySelector('#save-status');
+  const saved = () => {
+    const state = status.getAttribute('data-save-state');
+    return state === null ? label.textContent === '\u5df2\u4fdd\u5b58' : state === 'saved';
+  };
   if (!editor || !saved() || editor.disabled || editor.readOnly ||
       editor.selectionStart !== editor.selectionEnd) throw Error('Expected saved plain-text fixture and collapsed caret');
   const base = editor.value;
@@ -308,6 +312,7 @@ $setup = @'
         const observer = new MutationObserver(() => {
           if (saved() && editor.value === base) { observer.disconnect(); resolve(true); }
         });
+        observer.observe(status,{attributes:true,attributeFilter:['data-save-state']});
         observer.observe(label,{subtree:true,childList:true,characterData:true});
       });
     },

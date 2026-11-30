@@ -93,7 +93,7 @@ function nestedRawText(block: HTMLElement, token: Token, links: Links) {
   return exempt;
 }
 
-export type HTMLContract = { parserDifference?: boolean; splitBlockHTML?: string };
+export type HTMLContract = { parserDifferenceHTML?: string; splitBlockHTML?: string };
 function run(row: Example, category: Category, contract: HTMLContract = {}): Result {
   const { suite, section, id, markdown: md } = row;
   const result: Result = { suite, section, id, category, checks: 0, failures: [], unresolved: [] };
@@ -107,9 +107,8 @@ function run(row: Example, category: Category, contract: HTMLContract = {}): Res
   try {
     if (category === 'parser HTML') {
       const parsed = semanticHTML(marked.parse(md, { async: false })), official = semanticHTML(row.html);
-      check('parser', () => contract.parserDifference
-        ? compare('documented parser divergence still present', parsed !== official, true)
-        : compare('HTML', parsed, official));
+      const expected = parsed === official ? official : contract.parserDifferenceHTML ?? official;
+      check('parser', () => compare('HTML', parsed, expected));
       return result;
     }
     set(md);

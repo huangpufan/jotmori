@@ -11,13 +11,44 @@ test.beforeEach(async ({ page }) => {
   expect([box?.width, box?.height]).toEqual([440, 560]);
 });
 
-// Exact upstream Marked 18.2.0 divergences from the pinned specification HTML.
-// A new mismatch and a formerly divergent example that now agrees both fail.
-const markedParserDifferences = {
-  CommonMark: [32, 33, 49, 56, 70, 87, 93, 113, 148, 174, 175, 191, 222, 223, 224, 226, 241,
-    252, 255, 275, 276, 280, 318, 503, 552, 556, 587, 602, 608, 611, 612, 645, 649],
-  GFM: [657],
+// Chromium semantic HTML from Marked 18.2.0. Each case may also match the official HTML.
+const markedParserDifferenceHTML: Record<string, string> = {
+  'CommonMark #32': '<p><a href="/föö" title="föö">foo</a></p>',
+  'CommonMark #33': '<p><a href="/föö" title="föö">foo</a></p>',
+  'CommonMark #49': '<p>Foo\n    ***</p>',
+  'CommonMark #56': '<p> <em>-</em></p>',
+  'CommonMark #70': '<p>foo\n    # bar</p>',
+  'CommonMark #87': '<p>Foo\n    ---</p>',
+  'CommonMark #93': '<blockquote><p>foo\nbar\n    ===</p></blockquote>',
+  'CommonMark #113': '<p>Foo\n    bar</p>',
+  'CommonMark #148': '<table><tbody><tr><td><pre>**Hello**,<p><em>world</em>.\n</p></pre><p></p></td></tr></tbody></table>',
+  'CommonMark #174': '<blockquote><div>\nfoo</div></blockquote><p>bar</p>',
+  'CommonMark #175': '<ul><li><div></div></li><li>foo</li></ul>',
+  'CommonMark #191': '<pre><code>&lt;td&gt;\n  Hi\n&lt;/td&gt;\n</code></pre><table>  <tbody><tr>\n  </tr></tbody></table>',
+  'CommonMark #222': '<p>  aaa\n bbb</p>',
+  'CommonMark #223': '<p>aaa\n             bbb\n                                       ccc</p>',
+  'CommonMark #224': '<p>   aaa\nbbb</p>',
+  'CommonMark #226': '<p>aaa<br>bbb     </p>',
+  'CommonMark #241': '<blockquote><p>foo\n </p></blockquote>',
+  'CommonMark #252': '<blockquote><pre><code>code\n</code></pre></blockquote><blockquote><p>   not code</p></blockquote>',
+  'CommonMark #255': '<ul><li>one</li></ul><p> two</p>',
+  'CommonMark #275': '<p>   foo</p><p>bar</p>',
+  'CommonMark #276': '<ul><li>foo</li></ul><p>  bar</p>',
+  'CommonMark #280': '<ul><li></li></ul><p>  foo</p>',
+  'CommonMark #318': '<ul><li>a</li><li><pre><code>b\n\n</code></pre></li><li>c</li></ul>',
+  'CommonMark #503': '<p><a href="foo%20bä">link</a></p>',
+  'CommonMark #552': '<p>[\n ]</p><p>[\n ]: /uri</p>',
+  'CommonMark #556': '<p><a href="/url" title="title">foo</a> \n[]</p>',
+  'CommonMark #587': '<p><img alt="foo" src="/url" title="title"> \n[]</p>',
+  'CommonMark #602': '<p>&lt;<a href="https://foo.bar/baz">https://foo.bar/baz</a> bim&gt;</p>',
+  'CommonMark #608': '<p>&lt; <a href="https://foo.bar">https://foo.bar</a> &gt;</p>',
+  'CommonMark #611': '<p><a href="https://example.com">https://example.com</a></p>',
+  'CommonMark #612': '<p><a href="mailto:foo@bar.example.com">foo@bar.example.com</a></p>',
+  'CommonMark #645': '<p>foo  </p>',
+  'CommonMark #649': '<p>foo \n baz</p>',
+  'GFM #657': '<p><strong> <title> &lt;style&gt; &lt;em&gt;&lt;/p&gt;\n&lt;blockquote&gt;\n  &lt;xmp&gt; is disallowed.  &lt;XMP&gt; is also disallowed.\n&lt;/blockquote&gt;</title></strong></p>',
 };
+expect(Object.keys(markedParserDifferenceHTML).length).toBeLessThanOrEqual(34);
 
 // Per-token wrappers close raw HTML at block boundaries to keep subsequent
 // Markdown locally editable. Pin the complete semantic DOM for each exception.
@@ -30,10 +61,13 @@ const splitBlockHTML: Record<number, string> = {
   190: '<table></table>Hi\n',
 };
 const contracts: Record<string, HTMLContract> = {};
-for (const [suite, ids] of Object.entries(markedParserDifferences)) {
-  for (const id of ids) contracts[suite + ' #' + id] = { parserDifference: true };
+for (const [key, html] of Object.entries(markedParserDifferenceHTML)) {
+  contracts[key] = { parserDifferenceHTML: html };
 }
-for (const [id, html] of Object.entries(splitBlockHTML)) contracts['CommonMark #' + id] = { splitBlockHTML: html };
+for (const [id, html] of Object.entries(splitBlockHTML)) {
+  const key = 'CommonMark #' + id;
+  contracts[key] = { ...contracts[key], splitBlockHTML: html };
+}
 
 async function measure(page: Page, info: TestInfo, rows: Example[], categories: Category[]) {
   // Keep every example and category, including later ones in a failing section.
