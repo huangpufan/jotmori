@@ -12,6 +12,10 @@ import { isSafeExternalUrl } from './editor/links';
 import { taskAtPointer, toggleTask } from './editor/task-toggle';
 import './editor/chrome.css';
 
+const MAX_FIND_HIGHLIGHTS = 200;
+// Dense queries spend the input frame on the nearest matches.
+const TRUNCATED_FIND_HIGHLIGHTS = 32;
+
 export interface MarkdownEditorOptions { onOpenExternalUrl?: (url: string) => void }
 
 /** Source offsets stay in UTF-16, matching persisted selections and undo. */
@@ -950,13 +954,21 @@ export class MarkdownEditor {
   }
 
   private paintMatches(matches: FindMatch[], active: number) {
-    const ranges: { range: Range; active: boolean }[] = [];
+    const ranges = new Map<number, Range>();
     if (this.mode === 'reading' && matches.length) {
-      let index = 0;
-      for (const leaf of this.leaves(this.preview)) {
-        const { start, end } = this.ranges.get(leaf)!;
-        while (index < matches.length && matches[index].end <= start) index++;
-        if (index >= matches.length) break;
+      const budget = this.find.truncated ? TRUNCATED_FIND_HIGHLIGHTS : MAX_FIND_HIGHLIGHTS;
+      let index = Math.max(0, Math.min(active - budget / 2, matches.length - budget));
+      const limit = Math.min(matches.length, index + budget);
+      const leaves = this.preview.getElementsByClassName('markdown-leaf');
+      for (let n = 0; index < limit; n++) {
+        const leaf = leaves.item(n) as HTMLElement | null;
+        if (!leaf) break;
+        const source = this.ranges.get(leaf);
+        if (!source) continue;
+        const { start, end } = source;
+        if (start >= matches[limit - 1].end) break;
+        while (index < limit && matches[index].end <= start) index++;
+        if (index >= limit) break;
         if (matches[index].start >= end) continue;
         const runs = this.offsetRuns(leaf);
         const walker = document.createTreeWalker(leaf, NodeFilter.SHOW_TEXT);
@@ -968,16 +980,23 @@ export class MarkdownEditor {
           }
           if (node) return { node, offset: offset - base };
         };
-        for (let i = index; i < matches.length && matches[i].start < end; i++) {
+        for (let i = index; i < limit && matches[i].start < end; i++) {
           const a = point(Math.max(start, matches[i].start)), b = point(Math.min(end, matches[i].end));
-          if (!a || !b) continue;
-          const range = document.createRange();
-          range.setStart(a.node, a.offset); range.setEnd(b.node, b.offset);
-          if (!range.collapsed) ranges.push({ range, active: i === active });
+          if (!a || !b || (a.node === b.node && a.offset === b.offset)) continue;
+          // Several rendered leaves may contribute to a single source match.
+          let range = ranges.get(i);
+          if (!range) {
+            range = document.createRange();
+            // Start on the leaf instead of comparing each endpoint to the document root.
+            range.selectNodeContents(a.node);
+            range.setStart(a.node, a.offset);
+            ranges.set(i, range);
+          }
+          range.setEnd(b.node, b.offset);
         }
       }
     }
-    this.highlights.show(ranges);
+    this.highlights.show(Array.from(ranges, ([index, range]) => ({ range, active: index === active })));
   }
 
   private applyFieldEdit(range: Selection, replacement: string, inputType: string) {

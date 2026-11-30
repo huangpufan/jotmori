@@ -1,3 +1,5 @@
+import { enUS } from '../i18n/en-US';
+import type { ResolvedLocale } from '../i18n';
 import type { HistoryHit, SearchHit, SearchPaletteActions, TagSummary } from './types';
 
 export function renderHighlightedSnippet(snippet: string, matchStart: number, matchEnd: number): DocumentFragment {
@@ -165,12 +167,29 @@ const reasons: Record<string, string> = {
   quit: '退出前', history: '查看历史前', before_restore: '恢复前的正文', restore: '恢复版本', delete: '删除前', current: '当前正文',
 };
 
-const timestamp = new Intl.DateTimeFormat('zh-CN', {
+const dateOptions = {
   year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
   second: '2-digit', fractionalSecondDigits: 3, hour12: false,
-});
+} as const;
+const timestamp = new Intl.DateTimeFormat('zh-CN', dateOptions);
+const englishTimestamp = new Intl.DateTimeFormat('en-US', dateOptions);
 
-export function disappearanceBadge(hit: HistoryHit) {
+export function disappearanceBadge(hit: HistoryHit, locale: ResolvedLocale = 'zh-CN') {
+  if (locale === 'en-US') {
+    if (hit.disappeared_at === null && hit.still_in_current) return 'Still present in current note';
+    const reason = (key: string | null) => {
+      if (key === 'current') return 'Current note';
+      return enUS[`reason.${key}` as keyof typeof enUS] ?? enUS['reason.unknown'];
+    };
+    const from = `${englishTimestamp.format(hit.version_created_at)} (${reason(hit.version_reason)})`;
+    if (hit.disappeared_at === null) return `Disappeared after ${from}`;
+    const endReason = hit.note_deleted && hit.disappeared_reason === 'delete' && hit.disappeared_before_version_id === null
+      ? 'Moved to Trash' : reason(hit.disappeared_reason);
+    const to = `${englishTimestamp.format(hit.disappeared_at)} (${endReason})`;
+    const interval = hit.disappeared_before_version_id === null
+      ? `Disappeared after ${from}, by ${to}` : `Disappeared between ${from} and ${to}`;
+    return hit.still_in_current ? interval + ', now present again' : interval;
+  }
   if (hit.disappeared_at === null) return '当前正文仍有这段文字';
   const reasonLabel = (reason: string | null) => reasons[reason ?? ''] ?? reason ?? '保存版本';
   const endReason = hit.note_deleted && hit.disappeared_before_version_id === null && hit.disappeared_reason === 'delete'

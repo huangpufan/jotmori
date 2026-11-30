@@ -117,11 +117,17 @@ export class SessionCache {
     }
   }
 
-  async checkpointDirty(reason: string): Promise<number> {
+  async checkpointDirty(reason: string, active?: NoteSession): Promise<number> {
+    // The editor owns its note even if the cached entry is missing or stale.
+    const dirty = new Map<string, NoteSession>();
+    for (const session of this.values()) {
+      if (session.needsCheckpoint) dirty.set(session.note.id, session);
+    }
+    if (active) dirty.set(active.note.id, active);
     let count = 0;
-    // A changed callback may touch a session and change its iteration order.
-    for (const session of Array.from(this.values())) {
-      if (this.sessions.get(session.note.id) !== session || session.note.deleted_at || !session.needsCheckpoint) continue;
+    for (const session of dirty.values()) {
+      if (session.note.deleted_at) continue;
+      if (session !== active && this.sessions.get(session.note.id) !== session) continue;
       await session.checkpoint(reason);
       count++;
     }

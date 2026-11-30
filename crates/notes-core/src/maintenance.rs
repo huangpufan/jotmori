@@ -93,6 +93,12 @@ fn suffix(path: &Path, ending: &str) -> PathBuf {
     name.into()
 }
 
+#[derive(Clone, Copy)]
+pub enum ExistingFile {
+    Replace,
+    Refuse,
+}
+
 // Exclusive creation keeps concurrent publishers from unlinking one another's work.
 struct Temp(PathBuf);
 impl Temp {
@@ -107,7 +113,10 @@ impl Temp {
             .map_err(err)?;
         Ok((Self(path), f))
     }
-    fn publish(mut self, target: &Path) -> Result<()> {
+    fn publish(mut self, target: &Path, existing: ExistingFile) -> Result<()> {
+        if let ExistingFile::Refuse = existing {
+            return publish_new(self, target);
+        }
         fs::rename(&self.0, target).map_err(err)?;
         // A new publisher can immediately reuse this name.
         self.0.clear();
@@ -124,7 +133,7 @@ impl Drop for Temp {
 
 // The destination can become occupied during verification. Publish without replacing a new owner.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn publish_restored(mut temp: Temp, target: &Path) -> Result<()> {
+fn publish_new(mut temp: Temp, target: &Path) -> Result<()> {
     use std::{
         ffi::{c_char, c_int, c_uint, CString},
         os::unix::ffi::OsStrExt,
@@ -160,7 +169,7 @@ fn publish_restored(mut temp: Temp, target: &Path) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn publish_restored(mut temp: Temp, target: &Path) -> Result<()> {
+fn publish_new(mut temp: Temp, target: &Path) -> Result<()> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -184,7 +193,7 @@ fn publish_restored(mut temp: Temp, target: &Path) -> Result<()> {
 }
 
 #[cfg(not(any(windows, all(target_os = "linux", target_env = "gnu"))))]
-fn publish_restored(temp: Temp, target: &Path) -> Result<()> {
+fn publish_new(temp: Temp, target: &Path) -> Result<()> {
     // A new directory entry is published atomically; Temp then unlinks the staging name.
     fs::hard_link(&temp.0, target).map_err(err)
 }
@@ -240,9 +249,17 @@ fn cancelled(cancel: Option<&AtomicBool>) -> Result<()> {
         Ok(())
     }
 }
+fn entry_exists(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(err(e)),
+    }
+}
+
 fn no_sidecars(path: &Path) -> Result<()> {
     for ext in ["-wal", "-shm", "-journal"] {
-        if suffix(path, ext).try_exists().map_err(err)? {
+        if entry_exists(&suffix(path, ext))? {
             return Err(format!("目标存在 SQLite 日志文件：{}", path.display()));
         }
     }
@@ -314,6 +331,22 @@ pub fn hot_backup(
     pages_per_step: i32,
     cancel: Option<&AtomicBool>,
 ) -> Result<BackupReport> {
+    hot_backup_with_policy(
+        src_db,
+        dest_db,
+        pages_per_step,
+        cancel,
+        ExistingFile::Replace,
+    )
+}
+
+pub fn hot_backup_with_policy(
+    src_db: &Path,
+    dest_db: &Path,
+    pages_per_step: i32,
+    cancel: Option<&AtomicBool>,
+    existing: ExistingFile,
+) -> Result<BackupReport> {
     let src = Store::open_readonly(src_db)?;
     cancelled(cancel)?;
     protect_source(src_db, dest_db)?;
@@ -331,7 +364,7 @@ pub fn hot_backup(
     let bytes = fs::metadata(&temp.0).map_err(err)?.len();
     let sha256 = sha256_reader(File::open(&temp.0).map_err(err)?, cancel)?;
     cancelled(cancel)?;
-    temp.publish(dest_db)?;
+    temp.publish(dest_db, existing)?;
     Ok(BackupReport {
         path: dest_db.into(),
         bytes,
@@ -390,11 +423,13 @@ pub fn restore_backup_to_dir(backup_db: &Path, target_dir: &Path) -> Result<Rest
 
     // Exercise the production migration before publication. The source is the v1 rollback copy.
     let rollback = suffix(&temp.0, ".v1.bak");
-    if rollback.try_exists().map_err(err)? || suffix(&rollback, ".tmp").try_exists().map_err(err)? {
+    let rollback_tmp = suffix(&rollback, ".tmp");
+    no_sidecars(&rollback_tmp)?;
+    if entry_exists(&rollback)? || entry_exists(&rollback_tmp)? {
         return Err("还原暂存区已有迁移备份".into());
     }
     let rollback_cleanup = Temp(rollback);
-    let rollback_tmp_cleanup = Temp(suffix(&rollback_cleanup.0, ".tmp"));
+    let rollback_tmp_cleanup = Temp(rollback_tmp);
     {
         let store = Store::open(&temp.0)?;
         store.settings()?;
@@ -410,7 +445,7 @@ pub fn restore_backup_to_dir(backup_db: &Path, target_dir: &Path) -> Result<Rest
     staged.close().map_err(|(_, e)| err(e))?;
     drop(rollback_tmp_cleanup);
     drop(rollback_cleanup);
-    publish_restored(temp, &db_path)?;
+    publish_new(temp, &db_path)?;
     Store::open(&db_path)?.settings()?;
     Ok(RestoreReport {
         db_path,
@@ -766,6 +801,7 @@ pub fn vacuum_database(
 
 fn atomic_export(
     path: &Path,
+    existing: ExistingFile,
     conn: &Connection,
     write: impl FnOnce(&mut BufWriter<File>) -> Result<i64>,
 ) -> Result<ExportReport> {
@@ -779,7 +815,7 @@ fn atomic_export(
     out.get_ref().sync_all().map_err(err)?;
     let bytes = out.get_ref().metadata().map_err(err)?.len();
     drop(out);
-    temp.publish(path)?;
+    temp.publish(path, existing)?;
     Ok(ExportReport {
         path: path.into(),
         bytes,
@@ -791,7 +827,16 @@ pub fn export_note_markdown(
     note_id: &str,
     dest_path: &Path,
 ) -> Result<ExportReport> {
-    atomic_export(dest_path, conn, |out| {
+    export_note_markdown_with_policy(conn, note_id, dest_path, ExistingFile::Replace)
+}
+
+pub fn export_note_markdown_with_policy(
+    conn: &Connection,
+    note_id: &str,
+    dest_path: &Path,
+    existing: ExistingFile,
+) -> Result<ExportReport> {
+    atomic_export(dest_path, existing, conn, |out| {
         let content: String = conn
             .query_row("SELECT content FROM notes WHERE id=?1", [note_id], |r| {
                 r.get(0)
@@ -945,7 +990,16 @@ pub fn export_all_zip(
     dest_zip: &Path,
     include_deleted: bool,
 ) -> Result<ExportReport> {
-    atomic_export(dest_zip, conn, |out| {
+    export_all_zip_with_policy(conn, dest_zip, include_deleted, ExistingFile::Replace)
+}
+
+pub fn export_all_zip_with_policy(
+    conn: &Connection,
+    dest_zip: &Path,
+    include_deleted: bool,
+    existing: ExistingFile,
+) -> Result<ExportReport> {
+    atomic_export(dest_zip, existing, conn, |out| {
         let mut zip = StoredZip {
             out,
             directory: Vec::new(),

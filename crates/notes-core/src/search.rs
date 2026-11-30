@@ -399,14 +399,15 @@ impl Matcher {
         {
             return (" AND instr(content, ?1)>0", Some(anchor.to_string()), false);
         }
+        // LIKE stops at NUL. Include those rows and let find() verify each candidate.
         if self.needle.is_ascii() && !self.needle.contains('\0') {
             let has_i = self.needle.contains('i');
             let has_k = self.needle.contains('k');
             if !has_i && !has_k {
                 return (
-                    " AND content LIKE ?1 ESCAPE '\\'",
+                    " AND (content LIKE ?1 ESCAPE '\\' OR instr(content, char(0))>0)",
                     Some(like_pattern(&self.needle)),
-                    true,
+                    false,
                 );
             }
             if let Some(anchor) = self
@@ -416,16 +417,16 @@ impl Matcher {
                 .max_by_key(|part| part.len())
             {
                 return (
-                    " AND content LIKE ?1 ESCAPE '\\'",
+                    " AND (content LIKE ?1 ESCAPE '\\' OR instr(content, char(0))>0)",
                     Some(like_pattern(anchor)),
                     false,
                 );
             }
             let filter = match (has_i, has_k) {
-                (true, false) => " AND (content LIKE ?1 ESCAPE '\\' OR instr(content,'İ')>0)",
-                (false, true) => " AND (content LIKE ?1 ESCAPE '\\' OR instr(content,'K')>0)",
+                (true, false) => " AND (content LIKE ?1 ESCAPE '\\' OR instr(content,'İ')>0 OR instr(content, char(0))>0)",
+                (false, true) => " AND (content LIKE ?1 ESCAPE '\\' OR instr(content,'K')>0 OR instr(content, char(0))>0)",
                 (true, true) => {
-                    " AND (content LIKE ?1 ESCAPE '\\' OR instr(content,'İ')>0 OR instr(content,'K')>0)"
+                    " AND (content LIKE ?1 ESCAPE '\\' OR instr(content,'İ')>0 OR instr(content,'K')>0 OR instr(content, char(0))>0)"
                 }
                 (false, false) => unreachable!(),
             };

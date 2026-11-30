@@ -76,6 +76,7 @@ export class NoteSession {
     await this.flush(); await this.snapshot(reason);
   }
   acceptRestored(note: Note) {
+    if (note.id !== this.note.id) throw new Error('Note identity mismatch during restore');
     const selection: Selection = { start: note.selection_start, end: note.selection_end, direction: 'none' };
     this.history.record(this.state, { text: note.content, selection }, 'restore');
     this.history.breakGroup(); this.note = { ...note }; this.selection = selection;

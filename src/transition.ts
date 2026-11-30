@@ -53,6 +53,7 @@ export interface TransitionHooks {
 export class ActiveNoteTransitionOwner {
   private epoch = 0;
   private activeOps = 0;
+  private exclusivePending = false;
   private queue: Promise<void> = Promise.resolve();
   private pendingLifecycle?: 'hide' | 'quit';
 
@@ -67,9 +68,12 @@ export class ActiveNoteTransitionOwner {
   }
 
   /** Advance the transition epoch, invalidating any in-flight navigation intent. */
-  invalidateNavigation(): number {
+  cancelPendingNavigation(): number {
     return ++this.epoch;
   }
+
+  /** @deprecated Use cancelPendingNavigation when dismissing a pending intent. */
+  invalidateNavigation(): number { return this.cancelPendingNavigation(); }
 
   /** Record a lifecycle request arriving while an operation is in progress. */
   queueLifecycle(action: 'hide' | 'quit'): void {
@@ -88,30 +92,34 @@ export class ActiveNoteTransitionOwner {
 
   /**
    * Run a non-supersedable critical operation (pin, theme, shortcut, delete,
-   * lifecycle, history restore). Drops if another critical op is running, matching
-   * existing App.perform semantics, while invalidating stale navigation reads
-   * when requested.
+   * lifecycle, history restore). Reserve the slot synchronously so repeated
+   * clicks cannot queue duplicate mutations. Both boundaries supersede reads.
    */
   async runExclusive(
     action: () => Promise<void>,
     options: { requireCurrent?: boolean; invalidateNav?: boolean } = {},
   ): Promise<boolean> {
-    const requireCurrent = options.requireCurrent ?? true;
-    if (this.busy || (requireCurrent && !this.hooks.hasCurrent())) return false;
-    if (options.invalidateNav) this.epoch++;
+    if (this.exclusivePending || (options.requireCurrent !== false && !this.hooks.hasCurrent())) return false;
+    this.cancelPendingNavigation();
+    this.exclusivePending = true;
     this.activeOps++;
-    try {
-      await this.hooks.prepareOperation();
-      await action();
-      return true;
-    } catch (error) {
-      this.hooks.onError(error);
-      return false;
-    } finally {
-      this.activeOps--;
-      this.hooks.finishOperation();
-      this.drainPendingLifecycle();
-    }
+    let completed = false;
+    await this.enqueue(async () => {
+      try {
+        await this.hooks.prepareOperation();
+        await action();
+        completed = true;
+      } catch (error) {
+        this.hooks.onError(error);
+      } finally {
+        this.cancelPendingNavigation();
+        this.exclusivePending = false;
+        this.activeOps--;
+        this.hooks.finishOperation();
+        this.drainPendingLifecycle();
+      }
+    });
+    return completed;
   }
 
   /**
@@ -151,7 +159,8 @@ export class ActiveNoteTransitionOwner {
             ready = ctx.isCurrent();
           } finally {
             this.activeOps--;
-            this.hooks.finishOperation();
+            if (!this.busy) this.hooks.finishOperation();
+            this.drainPendingLifecycle();
           }
         });
         if (!ready || !ctx.isCurrent()) {
@@ -174,7 +183,7 @@ export class ActiveNoteTransitionOwner {
           committed = true;
         } finally {
           this.activeOps--;
-          this.hooks.finishOperation();
+          if (!this.busy) this.hooks.finishOperation();
         }
       });
       this.drainPendingLifecycle();

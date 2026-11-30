@@ -1,12 +1,19 @@
 /// Opaque, process-local token captured before a user-initiated capture shows the editor.
 #[derive(Debug)]
 pub struct ForegroundSnapshot {
-    #[cfg(windows)]
-    hwnd: usize,
+    pub(super) hwnd: Option<usize>,
     #[cfg(windows)]
     thread: u32,
     #[cfg(windows)]
     process: u32,
+}
+
+pub(super) fn should_restore_foreground(
+    previous: Option<usize>,
+    current: Option<usize>,
+    own: Option<usize>,
+) -> bool {
+    previous.is_some() && (current.is_none() || current == previous || current == own)
 }
 
 #[cfg(windows)]
@@ -39,14 +46,15 @@ mod native {
         let mut process = 0;
         let thread = unsafe { GetWindowThreadProcessId(hwnd, &mut process) };
         ForegroundSnapshot {
-            hwnd: hwnd as usize,
+            hwnd: (!hwnd.is_null()).then_some(hwnd as usize),
             thread,
             process,
         }
     }
 
     pub fn restore_foreground_window(snapshot: &ForegroundSnapshot) {
-        let hwnd = snapshot.hwnd as Handle;
+        let Some(hwnd) = snapshot.hwnd else { return };
+        let hwnd = hwnd as Handle;
         let mut process = 0;
         // HWNDs can be recycled while the scratchpad is open.
         unsafe {
@@ -121,7 +129,7 @@ pub use native::{capture_foreground_window, read_clipboard_text, restore_foregro
 
 #[cfg(not(windows))]
 pub fn capture_foreground_window() -> ForegroundSnapshot {
-    ForegroundSnapshot {}
+    ForegroundSnapshot { hwnd: None }
 }
 
 #[cfg(not(windows))]

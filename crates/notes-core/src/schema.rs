@@ -89,10 +89,46 @@ fn backfill(tx: &Connection) -> Result<()> {
     Ok(())
 }
 
+// initialize holds the live database's IMMEDIATE transaction through migration.
+fn same_v1_rows(live: &Connection, backup: &Connection) -> rusqlite::Result<bool> {
+    for query in [
+        "SELECT * FROM notes ORDER BY id",
+        "SELECT * FROM versions ORDER BY id",
+        "SELECT * FROM settings ORDER BY key",
+    ] {
+        let mut left = live.prepare(query)?;
+        let mut right = backup.prepare(query)?;
+        let columns = left.column_count();
+        if columns != right.column_count() {
+            return Ok(false);
+        }
+        let mut left = left.query([])?;
+        let mut right = right.query([])?;
+        loop {
+            match (left.next()?, right.next()?) {
+                (Some(a), Some(b)) => {
+                    for col in 0..columns {
+                        if a.get_ref(col)? != b.get_ref(col)? {
+                            return Ok(false);
+                        }
+                    }
+                }
+                (None, None) => break,
+                _ => return Ok(false),
+            }
+        }
+    }
+    Ok(true)
+}
+
 fn rollback_backup(path: &Path) -> Result<()> {
     let backup = path.with_added_extension("v1.bak");
     if backup.try_exists().map_err(|e| e.to_string())? {
-        return verify_backup(&Store::open_readonly(&backup)?);
+        let existing = Store::open_readonly(&backup)?;
+        verify_backup(&existing)?;
+        if same_v1_rows(&Store::open_readonly(path)?, &existing).map_err(db_error)? {
+            return Ok(());
+        }
     }
     let temp = path.with_added_extension("v1.bak.tmp");
     // A previous interrupted copy is never promoted or reused.

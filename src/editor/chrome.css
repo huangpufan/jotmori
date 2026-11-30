@@ -1,4 +1,7 @@
 .markdown-document[data-mode="reading"] li input[type="checkbox"]:disabled { pointer-events: none; }
+.markdown-document li:has(> input[type="checkbox"]) { list-style: none; }
+.markdown-document li > input[type="checkbox"] { margin: 0 6px 0 0; vertical-align: -1px; }
+.markdown-document li > input[type="checkbox"] + span.markdown-leaf:not(:has(#editor)) { display: inline; }
 
 .markdown-document[data-ctrl-hint]::after {
   content: attr(data-ctrl-hint); position: absolute; inset-inline-end: 10px; inset-block-end: 8px;
@@ -35,13 +38,21 @@
 .jot-find-overlay i.current { background: #ff8d3780; }
 .jot-find-bar {
   position: absolute; z-index: 2; inset-block-start: 4px; inset-inline-end: 8px;
-  display: grid; grid-template-columns: minmax(6em, 1fr) auto auto; align-items: center;
-  max-width: calc(100% - 16px); gap: 4px; padding: 6px;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center;
+  max-width: calc(100% - 16px); max-height: calc(100% - 8px); overflow-y: auto; gap: 4px; padding: 6px;
   background: var(--surface, Canvas); color: var(--ink, CanvasText);
-  border: 1px solid var(--line, GrayText); border-radius: 6px;
+  border: 1px solid var(--line, GrayText); border-radius: 6px; box-shadow: var(--shadow);
 }
 .jot-find-bar[hidden], .jot-find-bar [hidden] { display: none; }
-.jot-find-bar > div { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(6em, 1fr) auto auto; gap: 4px; }
-.jot-find-bar input[type=text] { min-width: 0; width: 100%; }
+.jot-find-bar > div { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px; }
+.jot-find-bar input[type=text] {
+  min-width: 0; width: 100%; padding: 4px 7px;
+  border: 1px solid var(--line); border-radius: 5px; background: var(--paper);
+}
 .jot-find-bar label { font-size: .8em; }
-.jot-find-bar button { padding: 3px 6px; }
+.jot-find-bar button {
+  padding: 3px 6px; min-height: 26px; border: 1px solid var(--line);
+  border-radius: 5px; background: var(--surface); font-size: 12px;
+}
+.jot-find-bar button:not(:disabled):hover { background: var(--hover); }
+.jot-find-bar output { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }

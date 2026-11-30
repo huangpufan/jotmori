@@ -64,6 +64,7 @@ export class App {
   private i18n = createI18n('system');
   private booting = false;
   private composing = false;
+  private pendingRecallId: number | null = null;
   private transitions: ActiveNoteTransitionOwner;
   private before?: EditorState;
   private compositionBefore?: EditorState;
@@ -239,15 +240,29 @@ export class App {
       dialog.addEventListener('click', event => {
         if (event.target === dialog) {
           const r = dialog.getBoundingClientRect();
-          if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close();
+          if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) {
+            if (dialog === this.panel) this.closePanel();
+            else dialog.close();
+          }
         }
       });
+      dialog.addEventListener('cancel', event => {
+        if (dialog === this.panel) { event.preventDefault(); this.closePanel(); }
+      });
       dialog.addEventListener('close', () => {
-        if (dialog === this.panel) this.cleanupPanel();
+        if (dialog === this.panel && !dialog.open && this.panelMode) this.closePanel();
         if (!this.busy && !this.panel.open && !this.menu.open) this.focusEditor();
       });
     }
     this.bindWindowDrag();
+    const markFirstInput = () => {
+      const id = this.pendingRecallId;
+      if (typeof id !== 'number') return;
+      this.pendingRecallId = null;
+      void this.bridge.recallTraceMark?.(id, 'first_input').catch(() => {});
+    };
+    this.textarea.addEventListener('beforeinput', markFirstInput);
+    this.textarea.addEventListener('input', markFirstInput);
     this.textarea.addEventListener('beforeinput', event => {
       const e = event as InputEvent;
       if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') { event.preventDefault(); this.undo(e.inputType === 'historyRedo'); return; }
@@ -334,6 +349,7 @@ export class App {
       if (!this.disposed.length) {
         this.disposed.push(await this.bridge.listen('lifecycle-request', action => { if (action === 'quit' || action === 'hide') void this.lifecycle(action); }));
         this.disposed.push(await this.bridge.listen('focus-editor', payload => {
+          this.pendingRecallId = typeof payload === 'number' ? payload : null;
           if (!this.busy) {
             this.closePanel(); this.menu.close(); this.focusEditor();
             if (typeof payload === 'number' && this.bridge.recallTraceMark) {
@@ -348,14 +364,7 @@ export class App {
         this.disposed.push(await this.bridge.listen('scratchpad-appended', payload => {
           const data = payload as { note?: Note } | null;
           const updated = data?.note;
-          if (!updated) return;
-          if (this.current?.note.id === updated.id && this.current.saved && !this.composing) {
-            this.current.acceptRestored(updated);
-            this.markdown.set(updated.content, this.current.selection);
-            this.renderStatus();
-          } else {
-            this.sessions.delete(updated.id);
-          }
+          if (updated) this.receiveScratchpad(updated);
         }));
       }
       const boot = await this.bridge.data<Bootstrap>({ type: 'bootstrap' });
@@ -389,6 +398,7 @@ export class App {
     const locale = this.i18n.getLocale();
     document.documentElement.lang = locale;
     document.querySelector<HTMLElement>('.note-window')?.setAttribute('aria-label', this.brandName());
+    this.findBar.setLocale(locale);
     this.commandPalette.setLocale(locale === 'en-US' ? 'en' : 'zh');
     const t = this.i18n.t;
     $('#notes').setAttribute('aria-label', t('switchNote'));
@@ -585,9 +595,9 @@ export class App {
     await done;
   }
 
-  private async perform(action: () => Promise<void>, invalidateNav = false) {
-    if (this.booting) return;
-    await this.transitions.runExclusive(action, { invalidateNav });
+  private async perform(action: () => Promise<void>) {
+    if (this.booting) return false;
+    return this.transitions.runExclusive(action);
   }
 
   private async lifecycle(action: 'hide' | 'quit') {
@@ -601,18 +611,21 @@ export class App {
       this.notice(this.i18n.t('retryOpening'));
       return;
     }
+    const composingSession = this.composing ? this.current : undefined;
     await this.perform(async () => {
       try {
         this.menu.close(); this.closePanel(); this.findBar.close();
-        await this.sessions.checkpointDirty(action);
-        if (this.current && !this.current.note.deleted_at) await this.current.saveSelection();
+        const active = this.current;
+        const checkpointActive = active && (active.needsCheckpoint || active === composingSession);
+        await this.sessions.checkpointDirty(action, checkpointActive ? active : undefined);
+        if (!checkpointActive && active && !active.note.deleted_at) await active.saveSelection();
         await this.bridge.window(action);
       } catch (e) {
         await this.bridge.window('cancel');
         await this.bridge.window('show');
         throw new Error(this.i18n.t(action === 'hide' ? 'hideFailed' : 'quitFailed', { error: String(e) }));
       }
-    }, true);
+    });
   }
 
   private async checkpointOrSaveSelection(session: NoteSession, reason: string) {
@@ -625,7 +638,7 @@ export class App {
       await this.checkpointOrSaveSelection(this.current!, 'switch');
       const note = await this.bridge.data<Note>({ type: 'create_note' });
       this.menu.close(); this.closePanel(); this.activate(note);
-    }, true);
+    });
   }
 
   private async switchNote(
@@ -650,7 +663,13 @@ export class App {
           }
           if (!ctx.isCurrent()) return;
           await this.bridge.data({ type: 'set_active', id: note.id });
-          if (!ctx.isCurrent()) return;
+          if (!ctx.isCurrent()) {
+            // Dismissal can also arrive after the host has started committing.
+            if (this.current && this.current.note.id !== note.id) {
+              await this.bridge.data({ type: 'set_active', id: this.current.note.id });
+            }
+            return;
+          }
           let resolvedTarget = target;
           if (target && searchContext && searchContext.query) {
             const sel = resolveSearchSelection(
@@ -677,7 +696,10 @@ export class App {
       try { fn(); } catch { /* ignore */ }
     }
     this.panelCleanups = [];
-    void this.bridge.cancelHistorySearch?.().catch(() => {});
+    if (this.panelMode === 'notes' || this.panelMode === 'trash') {
+      this.transitions.cancelPendingNavigation();
+      void this.bridge.cancelHistorySearch?.().catch(() => {});
+    }
   }
 
   private openPanel(mode: string, heading: string, html: string) {
@@ -698,10 +720,20 @@ export class App {
     this.panelMode = '';
   }
 
+  private setHistorySearchMode(history: boolean) {
+    if (this.searchHistoryMode && !history) void this.bridge.cancelHistorySearch?.().catch(() => {});
+    this.searchHistoryMode = history;
+    if (this.panelMode !== 'notes') return;
+    const t = this.i18n.t;
+    $('#toggle-history-search').setAttribute('aria-pressed', String(history));
+    $<HTMLInputElement>('#search').placeholder = history ? t('historySearchPlaceholder') : t('searchPlaceholder');
+    $('#list-caption').textContent = history ? t('historySearchHint') : t('searchNotesCaption');
+  }
+
   private async openList(deleted: boolean, historyMode = false) {
     if (this.busy || !this.current) return;
     const t = this.i18n.t;
-    this.searchHistoryMode = !deleted && historyMode;
+    this.setHistorySearchMode(!deleted && historyMode);
     this.searchStarredOnly = false;
     this.searchTag = null;
     this.activeSearchIndex = 0;
@@ -720,17 +752,13 @@ export class App {
     if (!deleted) {
       $('#filter-starred').onclick = () => {
         this.searchStarredOnly = !this.searchStarredOnly;
-        this.searchHistoryMode = false;
+        this.setHistorySearchMode(false);
         $('#filter-starred').setAttribute('aria-pressed', String(this.searchStarredOnly));
-        $('#toggle-history-search').setAttribute('aria-pressed', 'false');
         this.activeSearchIndex = 0;
         void this.loadList(false);
       };
       $('#toggle-history-search').onclick = () => {
-        this.searchHistoryMode = !this.searchHistoryMode;
-        $('#toggle-history-search').setAttribute('aria-pressed', String(this.searchHistoryMode));
-        searchInput.placeholder = this.searchHistoryMode ? t('historySearchPlaceholder') : t('searchPlaceholder');
-        $('#list-caption').textContent = this.searchHistoryMode ? t('historySearchHint') : t('searchNotesCaption');
+        this.setHistorySearchMode(!this.searchHistoryMode);
         this.activeSearchIndex = 0;
         void this.loadList(false);
       };
@@ -778,8 +806,7 @@ export class App {
         chip.textContent = `#${item.tag} (${item.count})`;
         chip.onclick = () => {
           this.searchTag = this.searchTag === item.tag ? null : item.tag;
-          this.searchHistoryMode = false;
-          $('#toggle-history-search').setAttribute('aria-pressed', 'false');
+          this.setHistorySearchMode(false);
           for (const el of strip.querySelectorAll('.tag-pill')) {
             el.setAttribute('aria-pressed', String(el === chip && this.searchTag !== null));
           }
@@ -824,9 +851,7 @@ export class App {
             cta.className = 'secondary history-cta';
             cta.textContent = t('searchDeletedHistoryCta');
             cta.onclick = () => {
-              this.searchHistoryMode = true;
-              $('#toggle-history-search').setAttribute('aria-pressed', 'true');
-              $('#list-caption').textContent = t('historySearchHint');
+              this.setHistorySearchMode(true);
               void this.loadList(false);
             };
             list.append(cta);
@@ -957,14 +982,14 @@ export class App {
       snippetEl.append(renderHighlightedSnippet(hit.snippet, hit.snippet_match_start, hit.snippet_match_end));
       const badge = document.createElement('small');
       badge.className = 'history-hit-badge';
-      badge.textContent = disappearanceBadge(hit);
+      badge.textContent = disappearanceBadge(hit, this.i18n.getLocale());
       const actions = document.createElement('div');
       actions.className = 'history-hit-actions';
       const copyBtn = document.createElement('button');
       copyBtn.type = 'button';
       copyBtn.className = 'secondary';
       copyBtn.textContent = t('copySnippet');
-      copyBtn.onclick = () => void navigator.clipboard.writeText(hit.matched_text || hit.snippet)
+      copyBtn.onclick = () => void navigator.clipboard.writeText(hit.snippet)
         .then(() => this.notice(t('copiedSnippet')))
         .catch(e => this.notice(String(e)));
       const restoreBtn = document.createElement('button');
@@ -994,7 +1019,7 @@ export class App {
       this.sessions.delete(id);
       await this.loadList(true);
       this.notice(t('notePurged'));
-    }, true);
+    });
     const cancelBtn = document.createElement('button');
     cancelBtn.type = 'button';
     cancelBtn.className = 'secondary';
@@ -1021,7 +1046,7 @@ export class App {
       for (const id of expected) this.sessions.delete(id);
       await this.loadList(true);
       this.notice(t('trashEmptied'));
-    }, true);
+    });
     const cancelBtn = document.createElement('button');
     cancelBtn.type = 'button';
     cancelBtn.className = 'secondary';
@@ -1041,7 +1066,7 @@ export class App {
       await this.loadList(false);
       this.notice(this.i18n.t('noteTrashed'));
       $('#search').focus();
-    }, true);
+    });
   }
 
   private async deleteNote() {
@@ -1052,7 +1077,7 @@ export class App {
       session.note.deleted_at = Date.now();
       this.menu.close(); this.closePanel(); this.activate(next);
       this.notice(this.i18n.t('noteTrashed'));
-    }, true);
+    });
   }
 
   private async restoreDeleted(id: string) {
@@ -1064,7 +1089,7 @@ export class App {
       await this.bridge.data({ type: 'set_active', id });
       this.closePanel(); this.activate(note);
       this.notice(this.i18n.t('noteRestored'));
-    }, true);
+    });
   }
 
   private async openHistory() {
@@ -1080,7 +1105,7 @@ export class App {
         t('historyTitle'),
         `<p class="panel-caption">${t('historyCaption')}</p>
         <div id="version-list" class="version-list" aria-label="${t('historicalVersions')}"></div>
-        <div class="history-preview-bar"><label class="preview-label" for="version-preview">${t('versionPreview')}</label><div class="history-view-tabs"><button id="history-raw-tab" class="filter-chip" type="button" aria-pressed="true">${t('rawView')}</button><button id="history-diff-tab" class="filter-chip" type="button" aria-pressed="false">${t('diffView')}</button></div></div>
+        <div class="history-preview-bar"><label class="preview-label" for="version-preview">${t('versionPreview')}</label><div class="history-tabs"><button id="history-raw-tab" class="filter-chip" type="button" aria-pressed="true">${t('rawView')}</button><button id="history-diff-tab" class="filter-chip" type="button" aria-pressed="false">${t('diffView')}</button></div></div>
         <textarea id="version-preview" class="version-preview" readonly aria-label="${t('versionPreview')}" placeholder="${t('selectVersion')}"></textarea>
         <div id="version-diff" class="diff-view" hidden></div>
         <div class="panel-actions"><span id="version-date"></span><div class="history-action-group"><button id="copy-version" class="secondary" type="button" disabled>${t('copyVersion')}</button><button id="restore-version-new" class="secondary" type="button" disabled>${t('restoreAsNew')}</button><button id="restore-version" class="primary" type="button" disabled>${t('restoreVersion')}</button></div></div>`,
@@ -1177,18 +1202,25 @@ export class App {
     if (!this.selectedVersion) return;
     const ver = this.selectedVersion;
     await this.perform(async () => {
-      await this.current!.flush();
+      const session = this.current!;
+      const expectedId = session.note.id;
+      if (ver.note_id !== expectedId) return;
+      await session.flush();
       const note = await this.bridge.data<Note>({
         type: 'restore_version',
-        id: this.current!.note.id,
+        id: expectedId,
         version_id: ver.id,
-        expected_revision: this.current!.note.revision,
+        expected_revision: session.note.revision,
       });
-      this.current!.acceptRestored(note);
-      this.markdown.set(note.content, this.current!.selection);
+      if (this.current?.note.id !== expectedId) {
+        this.sessions.get(expectedId)?.acceptRestored(note);
+        return;
+      }
+      this.current.acceptRestored(note);
+      this.markdown.set(note.content, this.current.selection);
       this.closePanel();
       this.notice(this.i18n.t('versionRestored'));
-    }, true);
+    });
   }
 
   private async restoreVersionAsNew(noteId: string, versionId: number) {
@@ -1198,53 +1230,77 @@ export class App {
       this.closePanel();
       this.activate(note);
       this.notice(this.i18n.t('restoredAsNew'));
-    }, true);
+    });
+  }
+
+  private async flushCurrentEdits() {
+    try {
+      await this.current?.flush();
+    } catch (error) {
+      throw new Error(this.i18n.t('maintenanceSaveFailed', { error: String(error) }));
+    }
   }
 
   private async runHotBackup() {
     const t = this.i18n.t;
-    if (!this.bridge.hotBackup) { this.notice(t('backupFailed', { error: 'unavailable' })); return; }
-    try {
-      const rep = await this.bridge.hotBackup();
-      this.notice(`${t('backupSuccess', { path: rep.path })} (${(rep.bytes / 1024).toFixed(1)} KB, SHA-256 ${rep.sha256.slice(0, 12)}…)`);
-    } catch (e) {
-      this.notice(t('backupFailed', { error: String(e) }));
-    }
+    await this.perform(async () => {
+      if (!this.bridge.hotBackup) throw new Error(t('backupFailed', { error: 'unavailable' }));
+      await this.flushCurrentEdits();
+      try {
+        const rep = await this.bridge.hotBackup();
+        this.notice(`${t('backupSuccess', { path: rep.path })} (${(rep.bytes / 1024).toFixed(1)} KB, SHA-256 ${rep.sha256.slice(0, 12)}…)`);
+      } catch (error) { throw new Error(t('backupFailed', { error: String(error) })); }
+    });
   }
 
   private async runExportMarkdown() {
     const t = this.i18n.t;
-    if (!this.current || !this.bridge.exportNoteMarkdown) return;
-    try {
-      await this.current.flush();
-      const rep = await this.bridge.exportNoteMarkdown(this.current.note.id);
-      this.notice(t('exportSuccess', { path: rep.path }));
-    } catch (e) {
-      this.notice(t('exportFailed', { error: String(e) }));
-    }
+    await this.perform(async () => {
+      if (!this.current || !this.bridge.exportNoteMarkdown) return;
+      await this.flushCurrentEdits();
+      try {
+        const rep = await this.bridge.exportNoteMarkdown(this.current.note.id);
+        this.notice(t('exportSuccess', { path: rep.path }));
+      } catch (error) { throw new Error(t('exportFailed', { error: String(error) })); }
+    });
   }
 
   private async runExportZip() {
     const t = this.i18n.t;
-    if (!this.bridge.exportAllZip) return;
-    try {
-      await this.sessions.checkpointDirty('history');
-      const rep = await this.bridge.exportAllZip(true);
-      this.notice(`${t('exportSuccess', { path: rep.path })} (${rep.notes_count})`);
-    } catch (e) {
-      this.notice(t('exportFailed', { error: String(e) }));
+    await this.perform(async () => {
+      if (!this.bridge.exportAllZip) return;
+      await this.flushCurrentEdits();
+      try {
+        await this.sessions.checkpointDirty('history');
+        const rep = await this.bridge.exportAllZip(true);
+        this.notice(`${t('exportSuccess', { path: rep.path })} (${rep.notes_count})`);
+      } catch (error) { throw new Error(t('exportFailed', { error: String(error) })); }
+    });
+  }
+
+  private receiveScratchpad(updated: Note) {
+    if (this.current?.note.id !== updated.id) {
+      if (!this.sessions.get(updated.id)?.needsCheckpoint) this.sessions.delete(updated.id);
+      return;
     }
+    if (!this.current.saved || this.composing) {
+      this.notice(this.i18n.t('scratchpadUpdatedWhileEditing'));
+      return;
+    }
+    if (updated.revision <= this.current.note.revision) return;
+    this.current.acceptRestored(updated);
+    this.markdown.set(updated.content, this.current.selection);
+    this.renderStatus();
   }
 
   private async runCaptureClipboard() {
     if (!this.bridge.captureClipboard) return;
     try {
       const res = await this.bridge.captureClipboard();
-      if (this.current?.note.id === res.note.id && this.current.saved) {
-        this.current.acceptRestored(res.note);
-        this.markdown.set(res.note.content, this.current.selection);
+      this.receiveScratchpad(res.note);
+      if (this.current?.note.id !== res.note.id || (this.current.saved && !this.composing)) {
+        this.notice(this.i18n.t('checkpointSaved'));
       }
-      this.notice(this.i18n.t('checkpointSaved'));
     } catch (e) {
       this.notice(String(e));
     }
@@ -1267,22 +1323,26 @@ export class App {
   private openSettings() {
     if (!this.settings || this.busy) return;
     const t = this.i18n.t;
-    const fontSize = this.settings.font_size ?? DEFAULT_FONT_SIZE;
     this.openPanel('settings', t('settings'), `<div class="settings-content">
-      <fieldset><legend>${t('appearance')}</legend><div class="theme-options"><label><input type="radio" name="theme" value="system"/>${t('themeSystem')}</label><label><input type="radio" name="theme" value="light"/>${t('themeLight')}</label><label><input type="radio" name="theme" value="dark"/>${t('themeDark')}</label></div></fieldset>
-      <fieldset><legend>${t('language')}</legend><div class="theme-options"><label><input type="radio" name="locale" value="system"/>${t('langSystem')}</label><label><input type="radio" name="locale" value="zh-CN"/>${t('langZh')}</label><label><input type="radio" name="locale" value="en-US"/>${t('langEn')}</label></div></fieldset>
-      <fieldset><legend>${t('fontSizeLabel')}</legend><div class="zoom-controls"><button id="font-dec" class="secondary" type="button">A-</button><span id="font-size-val">${fontSize} px</span><button id="font-inc" class="secondary" type="button">A+</button><button id="font-reset" class="secondary" type="button">16 px</button></div></fieldset>
-      <fieldset><legend>${t('startup')}</legend><label class="check-option"><input id="autostart" type="checkbox"/>${t('autostartLabel')}</label><p class="help">${t('autostartHelp')}</p></fieldset>
-      <form id="shortcut-form"><label class="setting-label" for="shortcut-input">${t('shortcutLabel')}</label><div class="shortcut-field"><input id="shortcut-input" aria-describedby="shortcut-help" autocomplete="off" spellcheck="false"/><button id="shortcut-record" class="secondary" type="button">${t('shortcutRecord')}</button><button class="secondary" type="submit">${t('shortcutApply')}</button></div><p id="shortcut-help" class="help">${t('shortcutRecordHint')}</p><p id="shortcut-result" class="help" role="status"></p></form>
-      <div class="setting-info"><label class="setting-label">${t('captureShortcutLabel')}</label><div class="shortcut-field"><button id="capture-shortcut-record" class="secondary shortcut-recorder" type="button">${this.info?.capture_shortcut || this.settings.capture_shortcut || '—'}</button><button id="capture-shortcut-clear" class="secondary" type="button">${t('shortcutClear')}</button></div><p id="capture-shortcut-result" class="help" role="status"></p></div>
-      <div class="setting-info"><h2>${t('dataMaintenance')}</h2><div class="maintenance-actions"><button id="btn-backup" class="secondary" type="button">${t('hotBackupBtn')}</button><button id="btn-export-zip" class="secondary" type="button">${t('exportZipBtn')}</button><button id="btn-import" class="secondary" type="button">${t('importFilesBtn')}</button><button id="btn-integrity" class="secondary" type="button">${t('integrityCheckBtn')}</button><button id="btn-vacuum" class="secondary" type="button">${t('vacuumBtn')}</button></div><p id="maintenance-result" class="help" role="status"></p></div>
-      <div class="setting-info"><h2>${t('localOnlyHeading')}</h2><p>${t('localOnlyBody')}</p><span class="setting-label">${t('dataLocation')}</span><code id="data-path"></code></div>
-      <div class="setting-info"><h2>${t('tipsHeading')}</h2><p>${t('tipsBody')}</p><p>${t('tipsShortcuts')}</p></div>
-      <p class="app-version">${this.brandName()} ${version}${this.info?.sqlite_version ? ` · SQLite ${this.info.sqlite_version}` : ''}</p>
+      <fieldset><legend data-label="appearance"></legend><div class="theme-options"><label><input type="radio" name="theme" value="system"/><span data-label="themeSystem"></span></label><label><input type="radio" name="theme" value="light"/><span data-label="themeLight"></span></label><label><input type="radio" name="theme" value="dark"/><span data-label="themeDark"></span></label></div></fieldset>
+      <fieldset><legend data-label="language"></legend><div class="theme-options"><label><input type="radio" name="locale" value="system"/><span data-label="langSystem"></span></label><label><input type="radio" name="locale" value="zh-CN"/><span data-label="langZh"></span></label><label><input type="radio" name="locale" value="en-US"/><span data-label="langEn"></span></label></div></fieldset>
+      <fieldset><legend data-label="fontSizeLabel"></legend><div class="zoom-controls"><button id="font-dec" class="secondary" type="button">A-</button><span id="font-size-val"></span><button id="font-inc" class="secondary" type="button">A+</button><button id="font-reset" class="secondary" type="button" data-label="zoomReset"></button></div></fieldset>
+      <fieldset><legend data-label="startup"></legend><label class="check-option"><input id="autostart" type="checkbox"/><span data-label="autostartLabel"></span></label><p class="help" data-label="autostartHelp"></p></fieldset>
+      <form id="shortcut-form"><label class="setting-label" for="shortcut-input" data-label="shortcutLabel"></label><div class="shortcut-field"><input id="shortcut-input" aria-describedby="shortcut-help" autocomplete="off" spellcheck="false"/><button id="shortcut-record" class="secondary" type="button" data-label="shortcutRecord"></button><button class="secondary" type="submit" data-label="shortcutApply"></button></div><p id="shortcut-help" class="help" data-label="shortcutRecordHint"></p><p id="shortcut-result" class="help" role="status"></p></form>
+      <div class="setting-info"><label class="setting-label" data-label="captureShortcutLabel"></label><div class="shortcut-field"><button id="capture-shortcut-record" class="secondary shortcut-recorder" type="button"></button><button id="capture-shortcut-clear" class="secondary" type="button" data-label="shortcutClear"></button></div><p id="capture-shortcut-result" class="help" role="status"></p></div>
+      <div class="setting-info"><h2 data-label="dataMaintenance"></h2><div class="maintenance-actions"><button id="btn-backup" class="secondary" type="button" data-label="hotBackupBtn"></button><button id="btn-export-zip" class="secondary" type="button" data-label="exportZipBtn"></button><button id="btn-import" class="secondary" type="button" data-label="importFilesBtn"></button><button id="btn-integrity" class="secondary" type="button" data-label="integrityCheckBtn"></button><button id="btn-vacuum" class="secondary" type="button" data-label="vacuumBtn"></button></div><p id="maintenance-result" class="help" role="status"></p></div>
+      <div class="setting-info"><h2 data-label="localOnlyHeading"></h2><p data-label="localOnlyBody"></p><span class="setting-label" data-label="dataLocation"></span><code id="data-path"></code></div>
+      <div class="setting-info"><h2 data-label="tipsHeading"></h2><p data-label="tipsBody"></p><p data-label="tipsShortcuts"></p></div>
+      <p class="app-version"></p>
     </div>`);
+    for (const el of document.querySelectorAll<HTMLElement>('.settings-content [data-label]')) {
+      el.textContent = t(el.dataset.label as MessageKey);
+    }
+    $('.app-version').textContent = `${this.brandName()} ${version}` +
+      (this.info?.sqlite_version ? ` · SQLite ${this.info.sqlite_version}` : '');
 
-    ($(`input[name="theme"][value="${this.settings.theme}"]`) as HTMLInputElement).checked = true;
     for (const input of document.querySelectorAll<HTMLInputElement>('input[name="theme"]')) {
+      input.checked = input.value === this.settings.theme;
       input.onchange = () => void this.perform(async () => {
         const old = this.settings!.theme;
         try {
@@ -1297,24 +1357,23 @@ export class App {
     }
 
     const currentLocale = this.settings.locale ?? 'system';
-    ($(`input[name="locale"][value="${currentLocale}"]`) as HTMLInputElement).checked = true;
     for (const input of document.querySelectorAll<HTMLInputElement>('input[name="locale"]')) {
-      input.onchange = () => void this.perform(async () => {
-        const old = this.settings!.locale ?? 'system';
-        try {
-          await this.setLocale(input.value as LocaleSetting);
-          this.openSettings();
-        } catch (e) {
-          ($(`input[name="locale"][value="${old}"]`) as HTMLInputElement).checked = true;
-          throw e;
+      input.checked = input.value === currentLocale;
+      input.onchange = async () => {
+        const changed = await this.perform(() => this.setLocale(input.value as LocaleSetting));
+        if (this.panelMode !== 'settings') return;
+        if (changed) this.openSettings();
+        else for (const radio of document.querySelectorAll<HTMLInputElement>('input[name="locale"]')) {
+          radio.checked = radio.value === (this.settings?.locale ?? 'system');
         }
-      });
+      };
     }
 
     const syncFontLabel = () => {
       const el = document.querySelector('#font-size-val');
       if (el) el.textContent = `${this.settings?.font_size ?? DEFAULT_FONT_SIZE} px`;
     };
+    syncFontLabel();
     $('#font-dec').onclick = () => void this.applyZoom('out').then(syncFontLabel);
     $('#font-inc').onclick = () => void this.applyZoom('in').then(syncFontLabel);
     $('#font-reset').onclick = () => void this.applyZoom('reset').then(syncFontLabel);
@@ -1360,14 +1419,33 @@ export class App {
       });
     };
 
-    const mainRecorder = mountShortcutRecorder({
-      control: $('#shortcut-record') as HTMLButtonElement,
-      initialShortcut: shortcutInput.value,
-      status: $('#shortcut-result'),
-      t,
-      apply: value => applyMainShortcut(value),
-    });
-    this.panelCleanups.push(() => mainRecorder.destroy());
+    // The same field supports typing and chord capture. Only mount the
+    // read-only recorder while the user has explicitly selected Record.
+    const recordButton = $('#shortcut-record');
+    let stopRecording: (() => void) | undefined;
+    recordButton.onclick = () => {
+      if (stopRecording) return;
+      const recorder = mountShortcutRecorder({
+        control: shortcutInput, initialShortcut: shortcutInput.value,
+        status: $('#shortcut-result'), t, apply: applyMainShortcut,
+      });
+      const observer = new MutationObserver(() => {
+        if (!shortcutInput.classList.contains('recording') && !shortcutInput.hasAttribute('aria-busy')) {
+          stopRecording?.();
+        }
+      });
+      stopRecording = () => {
+        observer.disconnect();
+        recorder.destroy();
+        shortcutInput.classList.remove('shortcut-recorder');
+        recordButton.textContent = t('shortcutRecord');
+        stopRecording = undefined;
+      };
+      observer.observe(shortcutInput, { attributes: true, attributeFilter: ['class', 'aria-busy'] });
+      recordButton.textContent = t('shortcutRecording');
+      shortcutInput.click();
+    };
+    this.panelCleanups.push(() => stopRecording?.());
 
     const capBtn = $('#capture-shortcut-record') as HTMLButtonElement;
     const capStatus = $('#capture-shortcut-result');
@@ -1395,17 +1473,30 @@ export class App {
       capStatus.textContent = '';
     });
 
-    const mResult = $('#maintenance-result');
     $('#btn-backup').onclick = () => void this.runHotBackup();
     $('#btn-export-zip').onclick = () => void this.runExportZip();
     $('#btn-import').onclick = () => { ($('#import-file-input') as HTMLInputElement).click(); };
-    $('#btn-integrity').onclick = () => void this.perform(async () => {
-      const rep = await this.bridge.data<IntegrityReport>({ type: 'integrity_check' });
-      mResult.textContent = `${t('integritySuccess')} (SQLite ${rep.sqlite_version}, quick_check=${rep.quick_check}, FK=${rep.foreign_key_ok ? 'ok' : 'err'}, notes=${rep.notes_count}, versions=${rep.versions_count}, DB=${(rep.db_bytes / 1024).toFixed(1)} KB, WAL=${(rep.wal_bytes / 1024).toFixed(1)} KB)`;
+    $('#btn-integrity').onclick = () => void this.runIntegrityCheck();
+    $('#btn-vacuum').onclick = () => void this.runVacuum();
+  }
+
+  private async runIntegrityCheck() {
+    await this.perform(async () => {
+      const result = $('#maintenance-result');
+      const report = await this.bridge.data<IntegrityReport & { ok?: boolean; quick_check_ok?: boolean }>({ type: 'integrity_check' });
+      // Older hosts return the raw PRAGMA text and FK flag only.
+      const quick = report.quick_check === 'ok';
+      const ok = Boolean((report.ok ?? quick) && (report.quick_check_ok ?? quick) && quick && report.foreign_key_ok);
+      result.textContent = `${this.i18n.t(ok ? 'integritySuccess' : 'integrityFailed')} (SQLite ${report.sqlite_version}, quick_check=${report.quick_check}, FK=${report.foreign_key_ok ? 'ok' : 'err'}, notes=${report.notes_count}, versions=${report.versions_count}, DB=${(report.db_bytes / 1024).toFixed(1)} KB, WAL=${(report.wal_bytes / 1024).toFixed(1)} KB)`;
     });
-    $('#btn-vacuum').onclick = () => void this.perform(async () => {
+  }
+
+  private async runVacuum() {
+    await this.perform(async () => {
+      const result = $('#maintenance-result');
+      await this.flushCurrentEdits();
       const rep = await this.bridge.data<VacuumReport>({ type: 'vacuum' });
-      mResult.textContent = `${t('vacuumSuccess')} (${(rep.before_bytes / 1024).toFixed(1)} KB -> ${(rep.after_bytes / 1024).toFixed(1)} KB)`;
+      result.textContent = `${this.i18n.t('vacuumSuccess')} (${(rep.before_bytes / 1024).toFixed(1)} KB -> ${(rep.after_bytes / 1024).toFixed(1)} KB)`;
     });
   }
 

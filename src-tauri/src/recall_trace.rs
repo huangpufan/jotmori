@@ -42,6 +42,10 @@ impl RecallTrace {
         self.id
     }
 
+    pub fn active_id(&self) -> Option<u64> {
+        self.received.map(|_| self.id)
+    }
+
     pub fn mark(&mut self, id: u64, stage: RecallStage) {
         self.mark_at(id, stage, Instant::now());
     }
@@ -72,6 +76,20 @@ impl RecallTrace {
     pub fn snapshot(&self) -> Option<(u64, RecallTimings)> {
         self.received.map(|_| (self.id, self.timings))
     }
+}
+
+pub(super) async fn trace_save(
+    trace: &Mutex<RecallTrace>,
+    save: impl std::future::Future<Output = super::Result<serde_json::Value>>,
+) -> super::Result<serde_json::Value> {
+    let trace_id = trace.lock().ok().and_then(|t| t.active_id());
+    let result = save.await?;
+    if result.get("committed").and_then(|v| v.as_bool()) == Some(true) {
+        if let (Some(id), Ok(mut trace)) = (trace_id, trace.lock()) {
+            trace.mark(id, RecallStage::SqliteCommit);
+        }
+    }
+    Ok(result)
 }
 
 fn mark(window: &WebviewWindow, id: u64, stage: RecallStage) {
