@@ -2,15 +2,15 @@
 
 ## 0.2.0-rc 验证记录（2026-12-01）
 
-生产候选安装包为 `artifacts/jotmori_0.2.0_x64-setup.exe`，**2,043,821 字节（2.04 MB，硬上限 ≤ 2.30 MB）**，SHA-256 为 `87372402c8394eb7b0d0d9b2456ebd5b3d873b5c4a9ec501911413da7c5d1029`，已通过 `7z t`、`7z x`、PE32+ AMD64 与无 QA 标识符/快捷键污染核验。隔离 QA 二进制（`app.jotmori.qa.v020` / `Ctrl+Alt+Shift+F9`，SHA-256 `6c21e22344b4220720b1888a41084c4f6bd062503860ca3785525916f2072af8`）加载的 `dist/assets/*.js` 与 `*.css` 与生产包逐字节一致。
+生产候选安装包为 `artifacts/jotmori_0.2.0_x64-setup.exe`，**2,043,821 字节（2.04 MB，硬上限 ≤ 2.30 MB）**，SHA-256 为 `87372402c8394eb7b0d0d9b2456ebd5b3d873b5c4a9ec501911413da7c5d1029`，已通过 `7z t`、`7z x`、PE32+ AMD64 与无 QA 标识符/快捷键污染核验。隔离 QA 二进制（`app.jotmori.qa.v020` / `Ctrl+Alt+Shift+F9`，SHA-256 `6c21e22344b4220720b1888a41084c4f6bd062503860ca3785525916f2072af8`）加载的 `dist/assets/*.js` 与 `*.css` 与生产包逐字节一致。源码包为 `artifacts/jotmori-0.2.0-source.zip`，其最终 SHA-256 记录于包外 `artifacts/jotmori-0.2.0-source.zip.sha256` 与 `artifacts/markdown-benchmark/0.2.0/release-latest.json`（避免将 ZIP 自身哈希写入包内文档导致自循环），包内另附逐文件 `source-files.sha256`。
 
 | 门禁 | 执行环境与结果 |
 | --- | --- |
 | `cargo fmt --all -- --check` & `cargo clippy --workspace --all-targets --locked -- -D warnings` | 零格式差异、零编译告警通过。 |
 | `cargo test --manifest-path src-tauri/Cargo.toml --lib --locked` | **29/29** 通过（覆盖启动容错、退出防死锁、DWM 常量、受限外部链接、目录约束 IPC、唯一备份时间戳、剪贴板焦点恢复守卫、呼出阶段追踪与双语托盘）。 |
-| `npm run check` (`tsc --noEmit && vite build && vitest run && cargo test -p notes-core --locked`) | TypeScript 与 Vite 生产构建通过（JS 227.36 KB / gzip 72.42 KB，CSS 19.76 KB / gzip 4.92 KB）；Vitest **12 文件 981/981** 通过（含 100,000 步确定性状态机 fuzz + 1 MiB Markdown 200 次编辑 P95 < 12 ms + 1,000 篇干净切换隐藏 0 RPC + 24 项红队回归）；`notes-core` **41/41** 通过（含 SQLite 3.54.1 版本断言、WAL 读写分离、万篇检索 P95 20.8–31.6 ms、5/5 真实 OS `SIGKILL` 崩溃恢复、嵌入式 NUL 精确一致、热备份/ZIP/导入/完整性检查）。 |
-| 真实 `v0.1.3` (`135ed19`) 二进制回滚实测 | 使用真实 `v0.1.3` (`rusqlite 0.38.0`) 创建 `schema v1` 数据库，由 `v0.2.0` (`SQLite 3.54.1`) 迁移至 `v2` 并生成 `notes.db.v1.bak`（36,864 B），再由真实 `v0.1.3` 二进制重开 `notes.db.v1.bak` 验证正文、历史版本与设置逐字节一致。 |
-| `npm run benchmark:markdown` | 16 份 Playwright spec 文件 **223/223** 通过（0 失败、0 跳过、0 重试），含 CommonMark 0.31.2 + GFM 0.29 全部 680 例（646 官方精确 HTML + 34 例精确锚定棘轮，0 新增差异）、W1 P0 回归、W2A 编辑器、v0.2.0 全特性端到端与 `300×320` 零横向溢出。 |
+| `npm run check` (`tsc --noEmit && vite build && vitest run && cargo test -p notes-core --locked`) | TypeScript 与 Vite 生产构建通过（JS 227.36 KB / gzip 72.42 KB，CSS 19.76 KB / gzip 4.92 KB）；Vitest **12 文件 981/981** 通过（含 100,000 步确定性状态机 fuzz + 1 MiB Markdown 200 次编辑 P95 < 12 ms + 1,000 篇干净切换隐藏 0 RPC + 24 项红队回归）；`notes-core` **41 passed / 0 failed / 2 ignored**（2 项 ignored 为 `crash_writer_helper` 与 `w2f_crash_child` 子进程辅助入口，由 SIGKILL 恢复测试显式拉起；覆盖 SQLite 3.54.1 断言、WAL 读写分离、万篇检索 ≤ 50 ms P95 门禁、5/5 真实 OS `SIGKILL` 崩溃恢复、嵌入式 NUL 精确一致、热备份/ZIP/导入/完整性检查）。 |
+| 真实 `v0.1.3` (`135ed19`) 二进制回滚实测 | 使用真实 `v0.1.3` (`rusqlite 0.38.0`) 创建 `schema v1` 数据库，由 `v0.2.0` (`SQLite 3.54.1`) 迁移至 `v2` 并生成 `notes.db.v1.bak`（36,864 B），再由真实 `v0.1.3` 二进制重开 `notes.db.v1.bak` 验证正文、历史版本与设置逐字节一致（已登记于 `release-latest.json`）。 |
+| `npm run benchmark:markdown` | 16 份 Playwright spec 文件 **223/223** 通过（0 失败、0 跳过、0 重试），含 CommonMark 0.31.2 + GFM 0.29 全部 680 例（`official-html-check.json` 独立核验 646 官方精确一致 + 34 例 `parserDifferenceHTML` 精确锚定棘轮，0 新增差异）、W1 P0 回归、W2A 编辑器、v0.2.0 全特性端到端与 `300×320` 零横向溢出。 |
 | 独立红队审计（Wave 3） | 独立只读 Codex `xhigh` 审阅全量 diff 定位 4 项 P0、9 项 P1、4 项 P2，全部按因果根因修复并沉淀至 `w3_redteam_fixes.rs` 与 `w3-redteam-fixes.test.ts` 回归门禁。 |
 | 隔离 Windows 11 实机性能与验收 | 见 [Windows 11 实机验收](windows-acceptance.md)：可见空闲峰值 **33.93 MB / 0.0195% CPU**、隐藏空闲峰值 **23.46 MB / 0.0125% CPU**；1 KiB 呼出 P95 **69.70 ms**（中位 53.59 ms，最大 105.28 ms，N=100）；Markdown 阅读态零等待首键 **25/25**（0 丢字/0 重复/0 错位）；DWM 圆角 `hr=0/pref=2`；热备份、ZIP 导出、路径越界拦截、恶意 URL 拦截、找回删掉的句子、中英双语持久化、MOTW 探针全部实机通过；日常生产 `PID 53940` 与注册表 `Run\Jotmori` 回读确认零变更。 |
 

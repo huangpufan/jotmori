@@ -14,7 +14,7 @@ Jotmori · 随手记是一款安静、离线的 Windows 11 x64 原生便签（�
   - 写作人体工学：Enter 列表/引用续写与空项退出、`Tab`/`Shift+Tab` 缩进、`Ctrl+B/I/E/K/Shift+X` 行内格式（选中文本粘贴 URL 自动生成 `[text](url)`）；移除代码块顶部冗余空白，改为紧凑角标与复制按钮。
   - `Ctrl+F` / `Ctrl+H` 便签内查找替换贯通阅读/局部/源码/插入四态，长文档匹配与高亮范围有界。
 - **精准检索、标签、命令面板与「找回删掉的句子」**
-  - `Ctrl+P` 精确子串检索（覆盖短 CJK、标点与中英混排，万篇便签 Top-20 P95 < 10 ms），支持星标筛选、`#标签` 筛选与回车定位精准源码光标。
+  - `Ctrl+P` 精确子串检索（覆盖短 CJK、标点与中英混排，万篇便签检索通过 ≤ 50 ms P95 门禁），支持星标筛选、`#标签` 筛选与回车定位精准源码光标。
   - **王牌功能「找回删掉的句子」**：常规检索无命中时一键转入历史版本检索，可取消地在只读 WAL 连接上扫描历史快照，标注该片段在哪两个相邻版本之间消失，支持复制周边片段或恢复为新便签。
   - `Ctrl+Shift+P` 中英双语命令面板。
 - **版本 Diff、热备导出、双语与 Windows 11 原生工艺**
@@ -33,7 +33,7 @@ Jotmori · 随手记是一款安静、离线的 Windows 11 x64 原生便签（�
 | 空闲平均整机 CPU（隐藏） | `0.0032%` | `0.0125%` | 达标（远低于 0.5% 目标） |
 | 1 KiB 呼出至首字 P95（N=100） | `107.43 ms` | **`69.70 ms`**（中位 `53.59 ms`，最大 `105.28 ms`） | **-35.1% 显著提速** |
 | Markdown 阅读态呼出首键（N=25） | 新增 | **25/25 通过（0 丢字 / 0 重复 / 0 错位）** | 通过 |
-| `npm run check` | 811 Vitest + 10 Rust | **981 Vitest（含 10 万步 fuzz + 1 MiB 压测）+ 41 `notes-core` + 29 `src-tauri`** | 零告警、全绿 |
+| `npm run check` | 811 Vitest + 10 Rust | **981 Vitest（含 10 万步 fuzz + 1 MiB 压测）+ 41 passed / 0 failed / 2 ignored 子进程辅助入口 `notes-core` + 29 `src-tauri`** | 零告警、全绿 |
 | `npm run benchmark:markdown` | 12 spec / 189 用例 | **16 spec / 223 用例（0 失败 / 0 跳过 / 0 重试）** | 全绿 |
 | CommonMark 0.31.2 + GFM 0.29 | 680/680（646 官方精确） | **680/680（646 官方精确，34 差异精确锚定棘轮，0 新增）** | 全绿 |
 
@@ -42,7 +42,7 @@ Jotmori · 随手记是一款安静、离线的 Windows 11 x64 原生便签（�
 ## 候选产物与校验
 
 - 安装包：`artifacts/jotmori_0.2.0_x64-setup.exe`（`2,043,821` 字节，SHA-256 `87372402c8394eb7b0d0d9b2456ebd5b3d873b5c4a9ec501911413da7c5d1029`），旁附 `.sha256`。
-- 源码包：`artifacts/jotmori-0.2.0-source.zip`（附 `.sha256` 与包内逐文件 `source-files.sha256`，仅含源码、测试、文档与公开 Chromium 样例截图）。
+- 源码包：`artifacts/jotmori-0.2.0-source.zip`（最终 SHA-256 记录于包外 `artifacts/jotmori-0.2.0-source.zip.sha256` 与 `artifacts/markdown-benchmark/0.2.0/release-latest.json` 以避免自包含哈希循环；包内附逐文件 `source-files.sha256`，仅含源码、测试、文档与公开 Chromium 样例截图）。
 - 许可证：[MIT 许可证](../LICENSE)。
 
 ---
