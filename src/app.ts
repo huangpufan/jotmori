@@ -216,8 +216,8 @@ export class App {
     if (!next) return;
     this.markdown.restoreHistory(next.text, next.selection); this.current.edit(next.text, next.selection); this.focusEditor(); this.renderStatus();
   }
-  private notice(message: string) {
-    this.menu.close();
+  private notice(message: string, closeMenu = false) {
+    if (closeMenu) this.menu.close();
     const text = message.replace(/^(Error: )+/, '');
     if (this.panel.open) { $('#panel-notice').textContent = text; $('#panel-notice').hidden = false; }
     else { $('#notice-text').textContent = text; $('#notice').hidden = false; }
