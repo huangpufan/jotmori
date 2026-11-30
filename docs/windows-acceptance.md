@@ -1,5 +1,33 @@
 # Windows 11 实机验收
 
+## v0.2.0-rc 隔离 Windows 11 实机认证（2026-12-01）
+
+测试在独立隔离 QA 实例（`app.jotmori.qa.v020`，独立快捷键 `Ctrl+Alt+Shift+F9`，独立临时目录与 WebView2 Profile，QA 主程序 SHA-256 `6c21e22344b4220720b1888a41084c4f6bd062503860ca3785525916f2072af8`）上严格串行执行，前后均回读确认日常生产 `jotmori.exe`（`PID 53940`，启动时间 `2026-11-29T14:39:53`）与 `HKCU\...\Run\Jotmori` 零改动，清理后残留 QA 进程为 `0`。原始 JSON 回执保存在 `artifacts/markdown-benchmark/0.2.0/`。
+
+### v0.2.0-rc 实机性能与基线对比
+
+| 指标 | v0.1.3 基线 | v0.2.0-rc 实测（2026-12-01） | 回执文件 |
+| --- | --- | --- | --- |
+| 生产安装包体积（x64 NSIS） | 1,885,339 B (1.89 MB) | **2,043,821 B (2.04 MB)**（≤ 2.30 MB） | `release-latest.json` |
+| 可见 60s 空闲私有工作集峰值（`debug=false`） | 40.97 MB | **33.93 MB**（-17.2%，`process_set_changed=False`） | `windows-visible-idle.json` |
+| 可见 60s 空闲平均整机 CPU | 0.0224% | **0.0195%**（-12.8%） | `windows-visible-idle.json` |
+| 隐藏 60s 空闲私有工作集峰值（`debug=false`） | 25.29 MB | **23.46 MB**（-7.2%，`process_set_changed=False`） | `windows-hidden-idle.json` |
+| 隐藏 60s 空闲平均整机 CPU | 0.0032% | `0.0125%`（< 0.5% 目标） | `windows-hidden-idle.json` |
+| 1 KiB 纯文本呼出至首字 P95（N=100） | 107.43 ms | **69.70 ms**（中位 53.59 ms，最大 105.28 ms，-35.1%） | `windows-recall-latency.json` |
+| 分阶段呼出追踪（`recall_trace_snapshot`） | 新增 | wake `0.12 ms` → shown `35.35 ms` → ready `39.23 ms` → input `48.67 ms` → SQLite WAL commit `51.99 ms` | `windows-v020-acceptance.json` |
+| Markdown 阅读态呼出零等待首键（N=25） | 新增 | **25/25 通过**（0 丢字 / 0 重复 / 0 错位，全链路含 SQLite 回读 P50 139.44 ms / P95 177.29 ms） | `windows-markdown-recall.json` |
+
+### v0.2.0-rc 实机功能与安全核验
+
+- **身份与 SQLite 版本**：实机读回 `SQLite 3.54.1`（≥ 3.51.3）、`schema_version = 2`、`data_path` 位于 `%LOCALAPPDATA%\app.jotmori.qa.v020\notes.db`。
+- **Windows 11 DWM 原生样式**：`DwmGetWindowAttribute(DWMWA_WINDOW_CORNER_PREFERENCE=33)` 返回 `hr = 0`、`corner_preference = 2` (`DWMWCP_ROUND`)，且启用 `DWMWA_TRANSITIONS_FORCEDISABLED` 消除淡入动画延迟。
+- **核心特性与红队防线**：在线热备份（生成 `backups\jotmori-backup-*.db` 与 SHA-256）、UTF-8 ZIP 导出（`exports\jotmori-export-*.zip`）、数据库完整性检查（`quick_check="ok"`、`foreign_key_ok=true`）、目录越界 IPC 拦截（`C:\Windows\Temp\jotmori-forbidden.db` 被拒）、恶意协议链接拦截（`javascript:`/`file:`/`cmd:` 全拒）、找回删掉的句子（`search_history` 命中且准确标注消失边界 `disappeared_before_version_id`）、中英双语持久化（`en-US` → `bootstrap` 读回一致）与 MOTW `Zone.Identifier` (`ZoneId=3`) 安装包副本校验均全部通过。
+- **未在本次自动脚本中覆盖的环境受限项**（沿用诚实边界）：互联网来源图形 SmartScreen 交互弹窗、无管理员权限的独立 VHD 写满卷、缺失 WebView2 的空白 VM、整机断网、注销后物理登录与实体物理微软拼音候选交互（已在浏览器组合事件层与单元测试层覆盖预编辑取消/提交边界）。
+
+---
+
+## v0.1.3 历史验收记录（2026-11-28 至 11-29）
+
 截至 2026-11-29，40 个验收编号中 **32 项完整通过、2 项部分通过（W1b、W4）、6 项受环境限制，0 项观察到失败**。11 月 28 日阶段三通过 31 项，含生产包体积与三项性能门禁。交互及性能使用独立产品名、数据目录、启动项和快捷键的 QA 构建。WebView2 加载的 JS、CSS 与生产包逐字节相符，两份可执行文件内的内存策略脚本也一致。
 
 11 月 29 日复查其余 9 项，生产卸载 W1d 通过。生产包的本地图形安装及开始菜单启动、隔离窗口的双屏几何也已实测。下表按每个编号实际走完的步骤记录结果。两轮原始记录分别为 `windows-phase3-acceptance.json` 和 `windows-phase5-extra.json`，公开文档只收录观测摘要。

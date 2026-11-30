@@ -13,4 +13,4 @@ const hash = createHash('sha256').update(await readFile(dest)).digest('hex');
 const bytes = (await stat(dest)).size;
 await writeFile(`${dest}.sha256`, `${hash}  ${filename}\n`);
 console.log(`${dest}: ${bytes} bytes (${(bytes / 1_000_000).toFixed(2)} MB), SHA256 ${hash}`);
-if (bytes > 20_000_000) throw new Error('Installer exceeds the initial 20 MB size target; investigate before release.');
+if (bytes > 2_300_000) throw new Error(`Installer (${bytes} bytes) exceeds the 2.3 MB hard release ceiling; investigate before release.`);

@@ -156,3 +156,10 @@ Windows x64 安装包已解包，核对了程序的 NSIS 标记、内嵌 HTML �
 - 原生复验仅操作本轮创建的合成便签，最后经正常删除路径移入回收站。含 WAL 的前后隔离快照对比：原有 9 个便签记录（包括先前测试已在回收站的记录）的正文均未变化。
 
 这些证据覆盖本节列出的状态、命中区域与宽度/设备倍率组合。未扩称所有 Markdown 扩展、任意 HTML、所有 Windows DPI 或真实中文输入法的所有候选/取消时序已穷尽验证；没有登记安全源范围的节点保持阅读态，可以显式 Ctrl+A 编辑源码。后续新增事件或语法结构时，应先扩展本表与相应转换证据，而不是沿用历史的“全部通过”结论。
+
+## v0.2.0 增量架构与防回归棘轮（2026-12-01）
+
+- **模块化拆分**：原单体 `src/markdown.ts` 拆分为 `src/editor/{types,html,offsets,quote,task-toggle,links,ergonomics,find-replace,find-highlights,chrome.css}`，保留 `src/markdown-{offsets,quote}.ts` 兼容重导出。
+- **P0 缺陷清零**：补齐非文本/纯图片粘贴不毁选区、IME 取消在 `.markdown-append` 与 `emptyFence` 场景不提交结构性换行、Markdown 阅读态呼出首键（普通字符、`Process`/`Unidentified` IME 启动、`Backspace`/`Delete`）零丢字（已通过 `tests/w1-editor-p0.spec.ts` 14/14 及 Windows 11 实机 25/25 核验）。
+- **活体写作与便签内查找替换**：支持阅读态点击切换 GFM 任务清单（同行对齐、单步可撤销）、受限 `Ctrl+Click` 仅放行 `http://`/`https://`、Enter 智能续写与空项退出、`Tab`/`Shift+Tab` 列表缩进、`Ctrl+B/I/E/K/Shift+X` 行内格式、紧凑代码块语言角标与复制按钮，以及贯通四态的有界 `Ctrl+F`/`Ctrl+H` 查找替换（匹配上限 2,000 且阅读态 DOM Range 高亮窗口有界，10,000 行长文档检索 < 5 ms）。
+- **规范一致性单向棘轮**：`tests/markdown-spec-conformance.spec.ts` 废弃宽松的 `parserDifference: true`，改为对 34 例 Marked 18.2 差异精确锚定预期语义 HTML（`parserDifferenceHTML`），同时允许修复后与官方输出完全一致、严格禁止任何新增差异 ID；680/680 全部通过（646 官方精确一致，6 例阅读态分块 DOM 契约不变）。差异评估清单见 `src/editor/marked-fixes.md`。

@@ -2,6 +2,10 @@
 use std::mem::size_of;
 
 #[cfg(any(windows, test))]
+const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
+#[cfg(any(windows, test))]
+const FORCE_DISABLE_TRANSITIONS: i32 = 1;
+#[cfg(any(windows, test))]
 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 #[cfg(any(windows, test))]
 const DWMWCP_ROUND: u32 = 2;
@@ -42,6 +46,12 @@ pub fn apply_window_style(window: &tauri::WebviewWindow) {
         unsafe {
             DwmSetWindowAttribute(
                 hwnd.0,
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+                (&FORCE_DISABLE_TRANSITIONS as *const i32).cast(),
+                size_of::<i32>() as u32,
+            );
+            DwmSetWindowAttribute(
+                hwnd.0,
                 DWMWA_WINDOW_CORNER_PREFERENCE,
                 (&DWMWCP_ROUND as *const u32).cast(),
                 size_of::<u32>() as u32,
@@ -60,6 +70,10 @@ mod tests {
 
     #[test]
     fn validate_dwm_constants() {
+        assert_eq!(
+            (DWMWA_TRANSITIONS_FORCEDISABLED, FORCE_DISABLE_TRANSITIONS),
+            (3, 1)
+        );
         assert_eq!((DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND), (33, 2));
         assert_eq!(size_of::<Margins>(), 4 * size_of::<i32>());
         assert_eq!(

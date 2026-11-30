@@ -2,11 +2,11 @@
 
 ## 责任边界
 
-前端持有本次运行的编辑会话：一篇便签一份正文、选区、差异撤销/重做栈、修订编号和提交确认。它通过 `data(Request)` 访问有穷枚举命令，通过桌面命令修改置顶、快捷键、开机启动及请求窗口动作。没有 SQL、路径或任意文件输入。
+前端持有本次运行的编辑会话（由 `SessionCache` 统一做字节与数量上限管理，且绝不淘汰活动或未保存会话）：一篇便签一份正文、选区、有界差异撤销/重做栈（4 MiB / 1,000 条）、增量字数缓存（`TextMetricsCache`）、修订编号和提交确认。跨便签切换与独占写操作由 `ActiveNoteTransitionOwner`（`src/transition.ts`）以单调递增 `epoch` 与串行队列仲裁，防止迟到的异步读回或恢复覆盖当前活动便签。前端通过 `data(Request)` 访问有穷枚举命令，通过受限桌面命令修改置顶、快捷键、开机启动、受目录约束的备份/导出/恢复以及仅限 `http://`/`https://` 的外部链接打开。没有任意 SQL 或目录外文件覆盖能力。
 
-Rust 桌面层管理单实例、窗口生命周期、托盘、全局快捷键、开机启动与几何信息。SQLite 连接只在 `notes-storage` 线程内使用，所有查询和写入都排入该线程。后台连接打不开时保留错误，后续请求重新尝试打开；用户在启动错误页可重试。
+Rust 桌面层管理单实例、窗口生命周期、Windows 11 DWM 原生圆角与瞬时呼出（`DWMWA_TRANSITIONS_FORCEDISABLED`）、分阶段呼出追踪（`recall_trace`）、剪贴板速记、双语动态托盘菜单、全局快捷键、开机启动与几何信息。SQLite 3.54.1 采用 WAL 读写分离：所有写入由 `notes-storage` 线程独占串行执行；列表、精确全文检索、标签统计与可取消历史版本检索运行在独立只读连接（`notes-reader` + `SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only=ON`）或独立只读备份连接上，不阻塞打字保存。后台连接打不开时保留错误，后续请求重新尝试打开；启动失败且无未保存编辑会话时允许用户通过 `force_quit` 正常退出，且未知或损坏的设置绝不向系统回写 `autostart=false`。
 
-SQLite schema v1 有 `notes`、`versions`、`settings` 三张表；版本号通过 `PRAGMA user_version` 管理。比当前版本新的数据库拒绝打开，不尝试覆盖。数据目录来自 Tauri `app_local_data_dir()`。
+SQLite schema v2 在 `notes`、`versions`、`settings` 三张表基础上增加有界 `title`/`preview` 投影列与 `starred` 标志；版本号通过 `PRAGMA user_version` 管理。`v1 → v2` 事务化升级前自动创建并校验 `notes.db.v1.bak` 回滚备份（若此前失败后 v1 正文发生新变化，重试时原子刷新备份）。比当前版本新的数据库拒绝打开，不尝试覆盖。数据目录来自 Tauri `app_local_data_dir()`；热备份、Markdown/ZIP 导出与恢复路径严格限制在该目录下的 `backups/`、`exports/`、`restored/` 子目录且拒绝覆盖既有文件。
 
 ## 正文与确认
 
