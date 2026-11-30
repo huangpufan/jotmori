@@ -69,6 +69,7 @@ const minimumCases = {
   'markdown-spec-conformance.spec.ts': 41,
   'markdown-use.spec.ts': 30 + 4 * (seeds.size - fixedSeeds.length),
   'transition-isolation.spec.ts': 1,
+  'w1-editor-p0.spec.ts': 1,
 };
 const cases = [];
 function collect(suite, titles = []) {
