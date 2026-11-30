@@ -19,7 +19,7 @@ const bridge: Bridge = {
     state.shortcut = value; return value;
   },
   autostart: async value => { state.autostart = value; return value; },
-  window: async action => { state.actions.push(action); if (action === 'hide') state.hidden = true; if (action === 'quit') state.quit = true; if (action === 'show') state.emit('focus-editor'); },
+  window: async action => { state.actions.push(action); if (action === 'hide') state.hidden = true; if (action === 'quit' || action === 'force_quit') state.quit = true; if (action === 'show') state.emit('focus-editor'); },
   listen: async (event, handler) => { handlers.set(event, [...handlers.get(event) || [], handler]); return () => handlers.set(event, (handlers.get(event) || []).filter(fn => fn !== handler)); },
 };
 new App(bridge);

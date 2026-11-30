@@ -2,6 +2,7 @@ import { version } from '../package.json';
 import { MarkdownEditor } from './markdown';
 import { icon } from './icons';
 import { NoteSession } from './session';
+import { SessionCache } from './session-cache';
 import { ActiveNoteTransitionOwner, type SelectionTarget, type TransitionKind } from './transition';
 import type { EditorState, Selection } from './history';
 import type { Bootstrap, Bridge, DesktopInfo, Note, Settings, Summary, Version } from './types';
@@ -14,7 +15,7 @@ const button = (id: string, label: string, glyph: string) => `<button id="${id}"
 const reasons: Record<string, string> = { create: '新建', idle: '停笔保存', interval: '编辑中保存', switch: '切换便签', hide: '隐藏前', quit: '退出前', history: '查看历史前', before_restore: '恢复前的正文', restore: '恢复版本', delete: '删除前' };
 
 export class App {
-  private sessions = new Map<string, NoteSession>();
+  private sessions = new SessionCache();
   private current?: NoteSession;
   private settings?: Settings;
   private info?: DesktopInfo;
@@ -46,7 +47,7 @@ export class App {
       </header>
       <div id="notice" class="notice" role="alert" hidden><span id="notice-text"></span>${button('dismiss', '收起提示', 'close')}</div>
       <section class="writing"><textarea id="editor" aria-label="便签正文" placeholder="记点什么…" spellcheck="false" autocomplete="off" autocapitalize="off" disabled></textarea>
-        <div id="loading" class="loading"><span>正在打开便签…</span><button id="boot-retry" hidden>重试</button></div>
+        <div id="loading" class="loading"><span>正在打开便签…</span><div class="loading-actions"><button id="boot-retry" hidden>重试</button><button id="boot-quit" hidden>退出</button></div></div>
       </section>
       <footer class="statusbar"><button id="save-status" data-save-state="pending" aria-live="polite" title="保存状态"><span class="status-dot"></span><span id="save-label">正在打开</span></button><span id="count">随手记</span></footer>
       <dialog id="menu" class="more-menu" aria-label="更多操作">
@@ -91,6 +92,7 @@ export class App {
     $('#redo').onclick = () => { this.menu.close(); this.undo(true); };
     $('#dismiss').onclick = () => { $('#notice').hidden = true; };
     $('#boot-retry').onclick = () => void this.boot();
+    $('#boot-quit').onclick = () => void this.bridge.window('force_quit').catch(e => this.notice(String(e)));
     $('#save-status').onclick = () => {
       if (this.current && (!this.current.saved || this.current.versionError)) void this.perform(async () => { await this.current!.checkpoint('history'); this.notice('文字和版本已保存。'); });
     };
@@ -108,8 +110,8 @@ export class App {
     this.textarea.addEventListener('input', event => {
       if (!this.current || this.composing || (event as InputEvent).isComposing) return;
       const after = this.readState();
-      this.current.history.record(this.before || this.current.state, after, (event as InputEvent).inputType);
-      this.current.edit(after.text, after.selection); this.before = undefined; this.renderStatus();
+      const delta = this.current.history.record(this.before || this.current.state, after, (event as InputEvent).inputType);
+      this.current.edit(after.text, after.selection, delta); this.before = undefined; this.renderStatus();
     });
     this.textarea.addEventListener('compositionstart', () => {
       this.composing = true; this.compositionBefore = this.readState(); this.current?.history.breakGroup(); this.renderStatus();
@@ -118,8 +120,8 @@ export class App {
       this.composing = false;
       if (this.current) {
         const after = this.readState();
-        this.current.history.record(this.compositionBefore || this.current.state, after, 'composition');
-        this.current.history.breakGroup(); this.current.edit(after.text, after.selection);
+        const delta = this.current.history.record(this.compositionBefore || this.current.state, after, 'composition');
+        this.current.history.breakGroup(); this.current.edit(after.text, after.selection, delta);
       }
       this.before = undefined; this.compositionBefore = undefined; this.renderStatus();
       this.compositionDone?.(); this.compositionDone = undefined;
@@ -147,7 +149,7 @@ export class App {
     });
   }
   private async boot() {
-    this.booting = true; this.textarea.disabled = true; $('#loading').hidden = false; $('#boot-retry').hidden = true;
+    this.booting = true; this.textarea.disabled = true; $('#loading').hidden = false; $('#boot-retry').hidden = true; $('#boot-quit').hidden = true;
     try {
       if (!this.disposed.length) {
         this.disposed.push(await this.bridge.listen('lifecycle-request', action => { if (action === 'quit' || action === 'hide') void this.lifecycle(action); }));
@@ -162,7 +164,7 @@ export class App {
       if (this.info.shortcut_error) this.notice(this.info.shortcut_error);
       if (this.info.autostart_error) this.notice(this.info.autostart_error);
       $('#loading').hidden = true; this.textarea.disabled = false;
-    } catch (e) { $('#loading span').textContent = '暂时无法打开便签'; $('#boot-retry').hidden = false; this.notice(String(e)); }
+    } catch (e) { $('#loading span').textContent = '暂时无法打开便签'; $('#boot-retry').hidden = false; $('#boot-quit').hidden = false; this.notice(String(e)); }
     finally { this.booting = false; this.textarea.readOnly = false; this.renderStatus(); this.focusEditor(); this.transitions.drainPendingLifecycle(); }
   }
   private readSelection(): Selection { return this.markdown.getSelection(); }
@@ -182,8 +184,8 @@ export class App {
     this.markdown.focus(this.current.selection);
   }
   private activate(note: Note, target?: SelectionTarget) {
-    this.current = this.sessions.get(note.id) || new NoteSession(note, this.bridge.data, () => this.renderStatus());
-    this.sessions.set(note.id, this.current);
+    this.current = this.sessions.getOrCreate(note, this.bridge.data, () => this.renderStatus(), note.id);
+    this.sessions.setActive(note.id);
     if (target) {
       const len = this.current.note.content.length;
       const start = Math.max(0, Math.min(target.start, len));
@@ -197,7 +199,7 @@ export class App {
     const s = this.current; if (!s) return;
     $('#note-title').textContent = title(s.note.content);
     document.title = `${title(s.note.content)} · Jotmori`;
-    $('#count').textContent = `${Array.from(s.note.content).length.toLocaleString('zh-CN')} 字`;
+    $('#count').textContent = `${s.codePointCount.toLocaleString('zh-CN')} 字`;
     const state = this.composing ? 'composing' : (s.error || s.versionError) ? 'failed' : !s.saved ? 'pending' : 'saved';
     const label = this.composing ? '正在输入' : s.error ? '未保存 · 重试' : !s.saved ? '保存中…' : s.versionError ? '版本未保存 · 重试' : '已保存';
     $('#save-label').textContent = label;
@@ -232,18 +234,29 @@ export class App {
   }
   private async lifecycle(action: 'hide' | 'quit') {
     if (this.busy) { this.transitions.queueLifecycle(action); return; }
-    if (!this.current) { await this.bridge.window('cancel').catch(() => {}); this.notice('便签尚未打开，请先重试打开。'); return; }
+    if (!this.current) {
+      if (action === 'quit') {
+        await this.bridge.window('force_quit').catch(e => this.notice(String(e)));
+        return;
+      }
+      await this.bridge.window('cancel').catch(() => {}); this.notice('便签尚未打开，请先重试打开。'); return;
+    }
     await this.perform(async () => {
       try {
         this.menu.close(); this.closePanel();
-        for (const session of this.sessions.values()) { if (!session.note.deleted_at) await session.checkpoint(action); }
+        await this.sessions.checkpointDirty(action);
+        if (this.current && !this.current.note.deleted_at) await this.current.saveSelection();
         await this.bridge.window(action);
       } catch (e) { await this.bridge.window('cancel'); await this.bridge.window('show'); throw new Error(`无法${action === 'hide' ? '隐藏' : '退出'}：${e}。当前文字仍保留，请重试。`); }
     }, true);
   }
+  private async checkpointOrSaveSelection(session: NoteSession, reason: string) {
+    if (session.needsCheckpoint) await session.checkpoint(reason);
+    else if (!session.note.deleted_at) await session.saveSelection();
+  }
   private async newNote() {
     await this.perform(async () => {
-      await this.current!.checkpoint('switch');
+      await this.checkpointOrSaveSelection(this.current!, 'switch');
       const note = await this.bridge.data<Note>({ type: 'create_note' });
       this.menu.close(); this.closePanel(); this.activate(note);
     }, true);
@@ -254,14 +267,14 @@ export class App {
       { kind, noteId: id, selection: target },
       {
         beforeRead: async () => {
-          if (this.current) await this.current.checkpoint('switch');
+          if (this.current) await this.checkpointOrSaveSelection(this.current, 'switch');
         },
         resolve: async () => {
           return this.sessions.get(id)?.note ?? await this.bridge.data<Note>({ type: 'get_note', id });
         },
         commit: async (note, ctx) => {
           if (this.current && this.current.note.id !== note.id) {
-            await this.current.checkpoint('switch');
+            await this.checkpointOrSaveSelection(this.current, 'switch');
           }
           if (!ctx.isCurrent()) return;
           await this.bridge.data({ type: 'set_active', id: note.id });
