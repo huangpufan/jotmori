@@ -55,9 +55,12 @@ for (const path of ['package.json', 'package-lock.json', 'Cargo.toml', 'Cargo.lo
 }
 
 const started = new Date().toISOString();
+const childEnv = { ...process.env };
+for (const key of ['http_proxy', 'https_proxy', 'all_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY']) delete childEnv[key];
+childEnv.NO_PROXY = childEnv.no_proxy = '127.0.0.1,localhost';
 const result = spawnSync(process.execPath, ['node_modules/@playwright/test/cli.js','test','--workers=1','--retries=0','--reporter=line,json',
   '--output', join(directory,'results')], {
-  env: {...process.env, ...(process.platform === 'linux' ? {DISPLAY:'', WAYLAND_DISPLAY:''} : {}),
+  env: {...childEnv, ...(process.platform === 'linux' ? {DISPLAY:'', WAYLAND_DISPLAY:''} : {}),
     JOTMORI_USE_SEEDS: seedList, JOTMORI_TEST_UI_PORT: String(ui), JOTMORI_TEST_BRIDGE_PORT: String(bridge),
     PLAYWRIGHT_JSON_OUTPUT_NAME: report}, stdio: 'inherit',
 });
