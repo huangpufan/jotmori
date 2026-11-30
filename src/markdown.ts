@@ -1,37 +1,10 @@
 import { marked, type Token, type Tokens, type Links } from 'marked';
-import { inlineRuns, sourceBoundary, sourceMap, visibleBoundary } from './markdown-offsets';
-import { blankLine, blockSelectors, consumeRawBlock, containerOffsets, markChildBlock, markInlineLines, markQuote, type Mark } from './markdown-quote';
+import { deletionRange, inlineRuns, sourceBoundary, sourceMap, visibleBoundary } from './editor/offsets';
+import { blankLine, blockSelectors, consumeRawBlock, containerOffsets, markChildBlock, markInlineLines, markQuote } from './editor/quote';
 import { icon } from './icons';
-import DOMPurify from 'dompurify';
+import { clipboardText, isMarkdown, openHTMLContext, sanitizedHTML } from './editor/html';
+import type { EditMode, Mark, RenderBlock, SourceRange } from './editor/types';
 import type { Selection } from './history';
-
-type EditMode = 'reading' | 'local' | 'source' | 'insertion';
-type SourceRange = { start: number; end: number; source: string };
-
-type RenderBlock = { token: Token; html: string; block: HTMLElement; mark: Mark; start: number; end: number };
-
-function sanitizedHTML(block: HTMLElement, html: string) {
-  block.innerHTML = DOMPurify.sanitize(html, { FORBID_TAGS: ['style'] });
-  for (const el of block.querySelectorAll<HTMLElement>('[data-edit-start],[data-edit-end],[data-source]')) {
-    delete el.dataset.editStart; delete el.dataset.editEnd; delete el.dataset.source;
-  }
-  block.querySelectorAll('a').forEach(link => { link.draggable = false; });
-}
-
-// Inspect the tree builder at a token boundary without attaching unsanitized
-// nodes to the document. In RCDATA the comment itself is consumed as text.
-function openHTMLContext(html: string) {
-  const template = document.createElement('template');
-  const marker = 'md-boundary';
-  template.innerHTML = html + '<!--' + marker + '-->';
-  const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_COMMENT | NodeFilter.SHOW_TEXT);
-  let last: Node | null = null;
-  while (walker.nextNode()) last = walker.currentNode;
-  if (last instanceof Comment && last.data === marker && last.parentElement?.closest('table')) return 'table';
-  if (last instanceof Text && last.data.endsWith('<!--' + marker + '-->') && last.parentElement?.matches('title,textarea')) {
-    return last.parentElement.localName;
-  }
-}
 
 /** Source offsets stay in UTF-16, matching persisted selections and undo. */
 export class MarkdownEditor {
@@ -69,24 +42,20 @@ export class MarkdownEditor {
       width = next; this.fitTables();
       if (this.editing && !input.hidden) this.resize();
     }).observe(this.preview);
-    input.addEventListener('input', () => {
+    input.addEventListener('input', event => {
       if (this.fieldMap) this.fieldSource();
-      if (this.appendBreak && input.value) {
-        this.prefix += this.newline;
-        this.appendBreak = false;
-      }
-      if (this.emptyFence && input.value) {
-        this.suffix = this.newline + this.suffix;
-        this.emptyFence = false;
-      }
+      if (!this.composing && !(event as InputEvent).isComposing) this.materializeBreak();
       this.resize();
     });
     input.addEventListener('compositionstart', () => { this.composing = true; });
-    input.addEventListener('compositionend', () => { this.composing = false; });
+    input.addEventListener('compositionend', () => {
+      this.composing = false;
+      this.materializeBreak();
+    });
     input.addEventListener('blur', () => {
       setTimeout(() => {
         // Keep plain notes and the empty-note writing surface immediately editable.
-        if (!this.editing || this.preview.contains(document.activeElement) || this.composing || !this.input.value || !this.isMarkdown(this.text)) return;
+        if (!this.editing || this.preview.contains(document.activeElement) || this.composing || !this.input.value || !isMarkdown(this.text)) return;
         this.render();
       }, 0);
     });
@@ -95,7 +64,7 @@ export class MarkdownEditor {
       const registry = this.ranges, pasted = this.text;
       queueMicrotask(() => {
         if (registry === this.ranges && this.mode === 'source' && pasted === this.text &&
-            !this.composing && !input.disabled && this.isMarkdown(pasted)) this.renderPaste();
+            !this.composing && !input.disabled && isMarkdown(pasted)) this.renderPaste();
       });
     });
     input.addEventListener('keydown', e => {
@@ -116,9 +85,13 @@ export class MarkdownEditor {
         e.preventDefault(); this.edit(0, this.text.length); this.input.select();
       }
     });
+    // Chromium replaces a textarea selection with an empty string on image-only paste.
+    input.addEventListener('paste', e => {
+      if (clipboardText(e.clipboardData) === undefined) e.preventDefault();
+    });
     this.preview.addEventListener('paste', e => {
       if (e.target === input || input.readOnly || input.disabled || this.composing) return;
-      const text = e.clipboardData?.getData('text/plain');
+      const text = clipboardText(e.clipboardData);
       if (text === undefined) return;
       e.preventDefault();
       const selected = this.renderedSelection();
@@ -126,10 +99,7 @@ export class MarkdownEditor {
       const selection = this.getSelection();
       this.edit(0, this.text.length);
       this.selectField(selection.start, selection.end, selection.direction);
-      input.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, inputType: 'insertFromPaste' }));
-      this.replaceField(selection, text);
-      input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
-      this.renderPaste();
+      if (this.applyFieldEdit(selection, text, 'insertFromPaste')) this.renderPaste();
     });
     this.preview.addEventListener('dragstart', e => e.preventDefault());
     let selectedPress: { x: number; y: number } | undefined;
@@ -186,30 +156,39 @@ export class MarkdownEditor {
       e.preventDefault(); this.replaceRenderedSelection(selection, '', 'deleteByCut');
     });
     this.preview.addEventListener('keydown', e => {
-      if (e.target instanceof Element && e.target.closest('button')) return;
-      if (e.target !== input && !input.disabled && !input.readOnly && !this.composing && !e.isComposing) {
-        const selection = this.renderedSelection();
-        const deletion = e.key === 'Backspace' || e.key === 'Delete';
-        const typing = !e.ctrlKey && !e.metaKey && !e.altKey && Array.from(e.key).length === 1;
-        if (this.afterPaste && e.target === this.preview && !selection && (typing || e.key === 'Enter' || deletion || e.key === 'Process')) {
-          const last = this.selection;
-          this.resumeAt(last);
-          if (e.key === 'Enter') {
-            e.preventDefault();
-            this.replaceRenderedSelection(last, '\n', 'insertLineBreak');
-          }
-          return;
-        }
-        if (selection && (deletion || typing || e.key === 'Enter')) {
-          e.preventDefault();
-          this.replaceRenderedSelection(selection, deletion ? '' : e.key === 'Enter' ? '\n' : e.key, deletion ? 'deleteContentBackward' : 'insertText');
-          return;
-        }
+      const target = e.target instanceof Element ? e.target : this.preview;
+      if (target === input || target.closest('button') || input.disabled || input.readOnly || this.composing) return;
+      const selection = this.renderedSelection();
+      const deletion = e.key === 'Backspace' || e.key === 'Delete';
+      const typing = !e.ctrlKey && !e.metaKey && !e.altKey && Array.from(e.key).length === 1;
+      const ime = e.isComposing || e.key === 'Process';
+      const pasteEnter = this.afterPaste && target === this.preview && e.key === 'Enter';
+      if (ime) {
+        if (!selection) this.resumeAt(this.keyboardSelection(target));
+        return;
       }
-      if (e.target === input || input.disabled || input.readOnly || this.composing || e.isComposing) return;
+      if (typing || deletion || (e.key === 'Enter' && (selection || pasteEnter))) {
+        e.preventDefault();
+        const replacement = deletion ? '' : typing ? e.key : '\n';
+        const inputType = deletion ? (e.key === 'Backspace' ? 'deleteContentBackward' : 'deleteContentForward')
+          : typing ? 'insertText' : 'insertLineBreak';
+        if (selection) {
+          this.replaceRenderedSelection(selection, replacement, inputType);
+          return;
+        }
+        const caret = this.keyboardSelection(target);
+        this.resumeAt(caret);
+        const range = deletion && caret.start === caret.end
+          ? { ...caret, ...deletionRange(this.text, caret.start, e.key === 'Backspace') } : caret;
+        if (range.start < this.prefix.length || range.end > this.text.length - this.suffix.length) {
+          this.replaceRenderedSelection(range, replacement, inputType, caret);
+        } else if (replacement || range.start !== range.end) {
+          this.applyFieldEdit(range, replacement, inputType);
+        }
+        return;
+      }
       if (e.key === 'Enter') {
         e.preventDefault();
-        const target = e.target instanceof Element ? e.target : this.preview;
         const block = target.closest<HTMLElement>('.markdown-block');
         const leaf = block ? this.resolveLeaf(block, target) : this.leaves(this.preview).find(el => {
           const range = this.ranges.get(el)!; return range.start <= this.selection.start && range.end >= this.selection.start;
@@ -226,11 +205,37 @@ export class MarkdownEditor {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); this.edit(0, this.text.length); this.input.select(); }
     }, true);
   }
+  private keyboardSelection(target: Element): Selection {
+    const selection = this.getSelection();
+    const block = target.closest<HTMLElement>('.markdown-block');
+    if (block) {
+      const leaf = this.resolveLeaf(block, target);
+      const range = leaf && this.ranges.get(leaf);
+      const start = range && leaf ? range.start + this.leafShift(leaf, range.start) : Number(block.dataset.start);
+      if (Number.isFinite(start) && (!range || selection.start < start || selection.end > start + range.source.length)) {
+        return { start, end: start, direction: 'none' };
+      }
+    }
+    const length = this.text.length;
+    const start = Math.min(length, Math.max(0, selection.start));
+    const end = Math.min(length, Math.max(start, selection.end));
+    return { start, end, direction: selection.direction };
+  }
+  private materializeBreak() {
+    if (!this.input.value) return;
+    if (this.appendBreak) {
+      this.prefix += this.newline;
+      this.appendBreak = false;
+    }
+    if (this.emptyFence) {
+      this.suffix = this.newline + this.suffix;
+      this.emptyFence = false;
+    }
+  }
   private renderPaste() {
     this.render();
     this.afterPaste = true;
   }
-  private isMarkdown(text: string) { return marked.lexer(text).some(t => !['paragraph', 'space', 'text'].includes(t.type)) || /[*_`\[~]/.test(text); }
   private setField(raw: string, documentText: string, start = 0) {
     this.fieldMap = undefined;
     this.fieldAffinity = undefined;
@@ -315,7 +320,7 @@ export class MarkdownEditor {
     this.appendBreak = false; this.emptyFence = false; this.afterPaste = false;
     this.prefix = ''; this.suffix = ''; this.sourceText = text; this.selection = selection; this.changeMode('reading');
     for (const property of ['font-size', 'font-weight', 'line-height', 'font-family', 'min-height']) this.input.style.removeProperty(property);
-    if (text && this.isMarkdown(text)) this.render();
+    if (text && isMarkdown(text)) this.render();
     else { this.setField(text, text); this.changeMode('source'); this.preview.replaceChildren(this.input); this.input.hidden = false; this.selectField(selection.start, selection.end, selection.direction); this.resize(); }
   }
   focus(selection: Selection) {
@@ -739,29 +744,35 @@ export class MarkdownEditor {
     if (end <= start) return;
     return { start, end, direction: 'none' };
   }
-  private replaceField(selection: Selection, replacement: string) {
+  private replaceField(start: number, end: number, replacement: string) {
     const value = replacement.replace(/\r\n?/g, '\n');
     if (!this.fieldMap) {
-      this.input.setRangeText(value, selection.start, selection.end, 'end');
+      this.input.setRangeText(value, start, end, 'end');
       return;
     }
     // The requested source range can even split a CRLF restored by history.
     const raw = this.fieldSource();
-    const newline = raw.slice(selection.start).match(/\r\n|[\r\n]/)?.[0] ?? this.newline;
+    const newline = raw.slice(start).match(/\r\n|[\r\n]/)?.[0] ?? this.newline;
     const inserted = value.replaceAll('\n', newline);
-    const next = raw.slice(0, selection.start) + inserted + raw.slice(selection.end);
-    this.setField(next, next);
-    this.selectField(selection.start + inserted.length, selection.start + inserted.length);
+    const next = raw.slice(0, start) + inserted + raw.slice(end);
+    this.setField(next, this.prefix + next + this.suffix, this.prefix.length);
+    this.selectField(start + inserted.length, start + inserted.length);
+  }
+  private applyFieldEdit(range: Selection, replacement: string, inputType: string) {
+    const init = { bubbles: true, inputType, data: replacement || null };
+    if (!this.input.dispatchEvent(new InputEvent('beforeinput', { ...init, cancelable: true }))) return false;
+    const base = this.prefix.length;
+    this.replaceField(range.start - base, range.end - base, replacement);
+    this.input.dispatchEvent(new InputEvent('input', init));
+    return true;
   }
   private replaceRenderedSelection(selection: Selection, replacement: string, inputType: string, before = selection) {
     window.getSelection()?.removeAllRanges();
     this.edit(0, this.text.length);
     this.selectField(before.start, before.end, before.direction);
     this.input.dispatchEvent(new Event('select'));
-    this.input.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, inputType }));
-    this.replaceField(selection, replacement);
+    if (!this.applyFieldEdit(selection, replacement, inputType)) return;
     const caret = this.getSelection().end;
-    this.input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType }));
     this.render();
     this.resumeAt({ start:caret, end:caret, direction:'none' });
   }
