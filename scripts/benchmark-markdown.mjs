@@ -41,12 +41,16 @@ const hashes = {};
 async function fingerprint(path) {
   for (const entry of await readdir(path, {withFileTypes: true})) {
     const name = join(path, entry.name);
-    if (entry.isDirectory()) await fingerprint(name);
-    else if (/\.(?:rs|ts|py|html|css)$/.test(name)) hashes[name] = createHash('sha256').update(await readFile(name)).digest('hex');
+    if (entry.isDirectory()) {
+      if (['target', 'gen', '__pycache__'].includes(entry.name)) continue;
+      await fingerprint(name);
+    } else if (/\.(?:rs|ts|py|html|css|js|json|toml)$/.test(name)) {
+      hashes[name] = createHash('sha256').update(await readFile(name)).digest('hex');
+    }
   }
 }
-for (const path of ['src', 'crates/notes-core', 'tests']) await fingerprint(path);
-for (const path of ['package.json', 'package-lock.json', 'Cargo.lock', 'playwright.config.ts', 'vite.config.ts', 'scripts/benchmark-markdown.mjs']) {
+for (const path of ['src', 'crates/notes-core', 'src-tauri', 'tests']) await fingerprint(path);
+for (const path of ['package.json', 'package-lock.json', 'Cargo.toml', 'Cargo.lock', 'playwright.config.ts', 'vite.config.ts', 'scripts/benchmark-markdown.mjs']) {
   hashes[path] = createHash('sha256').update(await readFile(path)).digest('hex');
 }
 
@@ -64,6 +68,7 @@ const minimumCases = {
   'markdown-states.spec.ts': 16, 'markdown-transition-matrix.spec.ts': 9, 'markdown-wrap.spec.ts': 3,
   'markdown-spec-conformance.spec.ts': 41,
   'markdown-use.spec.ts': 30 + 4 * (seeds.size - fixedSeeds.length),
+  'transition-isolation.spec.ts': 1,
 };
 const cases = [];
 function collect(suite, titles = []) {

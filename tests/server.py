@@ -11,9 +11,18 @@ import threading
 import tempfile
 
 root = Path(__file__).resolve().parent.parent
-subprocess.run(['cargo', 'build', '-p', 'notes-core', '--example', 'test_driver', '--locked'], cwd=root, check=True)
+target_dir = Path(os.environ.get('CARGO_TARGET_DIR', str(root / 'target')))
+if not target_dir.is_absolute():
+    target_dir = root / target_dir
+driver_override = os.environ.get('JOTMORI_TEST_DRIVER_BIN')
+if driver_override:
+    exe = Path(driver_override)
+else:
+    subprocess.run(['cargo', 'build', '-p', 'notes-core', '--example', 'test_driver', '--locked'], cwd=root, check=True)
+    exe = target_dir / 'debug/examples/test_driver'
+    if os.name == 'nt' and not exe.exists() and exe.with_suffix('.exe').exists():
+        exe = exe.with_suffix('.exe')
 folder = tempfile.TemporaryDirectory(prefix='suishouji-ui-')
-exe = root / 'target/debug/examples/test_driver'
 lock = threading.Lock()
 driver = None
 

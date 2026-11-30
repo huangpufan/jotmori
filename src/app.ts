@@ -2,6 +2,7 @@ import { version } from '../package.json';
 import { MarkdownEditor } from './markdown';
 import { icon } from './icons';
 import { NoteSession } from './session';
+import { ActiveNoteTransitionOwner, type SelectionTarget, type TransitionKind } from './transition';
 import type { EditorState, Selection } from './history';
 import type { Bootstrap, Bridge, DesktopInfo, Note, Settings, Summary, Version } from './types';
 import './style.css';
@@ -17,9 +18,9 @@ export class App {
   private current?: NoteSession;
   private settings?: Settings;
   private info?: DesktopInfo;
-  private busy = false;
+  private booting = false;
   private composing = false;
-  private pendingLifecycle?: 'hide' | 'quit';
+  private transitions: ActiveNoteTransitionOwner;
   private before?: EditorState;
   private compositionBefore?: EditorState;
   private compositionDone?: () => void;
@@ -34,6 +35,8 @@ export class App {
   private menu: HTMLDialogElement;
   private panelMode = '';
 
+  private get busy() { return this.booting || this.transitions.busy; }
+
   constructor(private bridge: Bridge) {
     $('#app').innerHTML = `<main class="note-window" aria-label="Jotmori · 随手记">
       <header class="toolbar">
@@ -45,7 +48,7 @@ export class App {
       <section class="writing"><textarea id="editor" aria-label="便签正文" placeholder="记点什么…" spellcheck="false" autocomplete="off" autocapitalize="off" disabled></textarea>
         <div id="loading" class="loading"><span>正在打开便签…</span><button id="boot-retry" hidden>重试</button></div>
       </section>
-      <footer class="statusbar"><button id="save-status" aria-live="polite" title="保存状态"><span class="status-dot"></span><span id="save-label">正在打开</span></button><span id="count">随手记</span></footer>
+      <footer class="statusbar"><button id="save-status" data-save-state="pending" aria-live="polite" title="保存状态"><span class="status-dot"></span><span id="save-label">正在打开</span></button><span id="count">随手记</span></footer>
       <dialog id="menu" class="more-menu" aria-label="更多操作">
         <button id="undo">${icon('undo')}撤销<span>Ctrl+Z</span></button><button id="redo">${icon('redo')}重做<span>Ctrl+Y</span></button><hr/>
         <button id="history">${icon('history')}版本历史</button><button id="trash">${icon('trash')}回收站</button><button id="settings">${icon('settings')}设置</button><hr/>
@@ -54,6 +57,22 @@ export class App {
       <dialog id="panel" class="panel" aria-labelledby="panel-title"><header class="panel-header"><h1 id="panel-title"></h1>${button('panel-close', '返回便签', 'close')}</header><p id="panel-notice" class="notice" role="alert" hidden></p><div id="panel-body"></div></dialog>
     </main>`;
     this.textarea = $('#editor'); this.markdown = new MarkdownEditor(this.textarea); this.panel = $('#panel'); this.menu = $('#menu');
+    this.transitions = new ActiveNoteTransitionOwner({
+      hasCurrent: () => !!this.current,
+      prepareOperation: async () => {
+        await this.finishComposition();
+        if (this.current) this.current.selection = this.readSelection();
+        clearTimeout(this.selectionTimer);
+        this.textarea.readOnly = true;
+      },
+      finishOperation: () => {
+        this.textarea.readOnly = false;
+        this.renderStatus();
+        this.focusEditor();
+      },
+      onError: e => this.notice(String(e)),
+      onPendingLifecycle: action => void this.lifecycle(action),
+    });
     this.bind(); void this.boot();
   }
   private bind() {
@@ -128,7 +147,7 @@ export class App {
     });
   }
   private async boot() {
-    this.busy = true; this.textarea.disabled = true; $('#loading').hidden = false; $('#boot-retry').hidden = true;
+    this.booting = true; this.textarea.disabled = true; $('#loading').hidden = false; $('#boot-retry').hidden = true;
     try {
       if (!this.disposed.length) {
         this.disposed.push(await this.bridge.listen('lifecycle-request', action => { if (action === 'quit' || action === 'hide') void this.lifecycle(action); }));
@@ -144,7 +163,7 @@ export class App {
       if (this.info.autostart_error) this.notice(this.info.autostart_error);
       $('#loading').hidden = true; this.textarea.disabled = false;
     } catch (e) { $('#loading span').textContent = '暂时无法打开便签'; $('#boot-retry').hidden = false; this.notice(String(e)); }
-    finally { this.finishOperation(); }
+    finally { this.booting = false; this.textarea.readOnly = false; this.renderStatus(); this.focusEditor(); this.transitions.drainPendingLifecycle(); }
   }
   private readSelection(): Selection { return this.markdown.getSelection(); }
   private readState(): EditorState { return { text: this.markdown.text, selection: this.readSelection() }; }
@@ -162,9 +181,15 @@ export class App {
     if (!this.current || this.panel.open || this.menu.open || this.textarea.disabled) return;
     this.markdown.focus(this.current.selection);
   }
-  private activate(note: Note) {
+  private activate(note: Note, target?: SelectionTarget) {
     this.current = this.sessions.get(note.id) || new NoteSession(note, this.bridge.data, () => this.renderStatus());
     this.sessions.set(note.id, this.current);
+    if (target) {
+      const len = this.current.note.content.length;
+      const start = Math.max(0, Math.min(target.start, len));
+      const end = Math.max(start, Math.min(target.end, len));
+      this.current.selection = { start, end, direction: target.direction ?? 'none' };
+    }
     this.markdown.set(this.current.note.content, this.current.selection); this.before = undefined;
     this.current.history.breakGroup(); this.renderStatus();
   }
@@ -173,11 +198,14 @@ export class App {
     $('#note-title').textContent = title(s.note.content);
     document.title = `${title(s.note.content)} · Jotmori`;
     $('#count').textContent = `${Array.from(s.note.content).length.toLocaleString('zh-CN')} 字`;
+    const state = this.composing ? 'composing' : (s.error || s.versionError) ? 'failed' : !s.saved ? 'pending' : 'saved';
     const label = this.composing ? '正在输入' : s.error ? '未保存 · 重试' : !s.saved ? '保存中…' : s.versionError ? '版本未保存 · 重试' : '已保存';
     $('#save-label').textContent = label;
-    $('#save-status').classList.toggle('failed', !!s.error || !!s.versionError);
-    $('#save-status').classList.toggle('pending', !s.saved || this.composing);
-    $('#save-status').title = s.error || s.versionError || '正文自动保存在这台电脑上';
+    const status = $('#save-status');
+    status.dataset.saveState = state;
+    status.classList.toggle('failed', !!s.error || !!s.versionError);
+    status.classList.toggle('pending', !s.saved || this.composing);
+    status.title = s.error || s.versionError || '正文自动保存在这台电脑上';
   }
   private updateHistoryButtons() { ($('#undo') as HTMLButtonElement).disabled = !this.current?.history.canUndo; ($('#redo') as HTMLButtonElement).disabled = !this.current?.history.canRedo; }
   private undo(redo: boolean) {
@@ -198,23 +226,12 @@ export class App {
     this.textarea.blur(); // Ask the native IME to commit; do not replace or disable its text mid-composition.
     await done;
   }
-  private async perform(action: () => Promise<void>) {
-    if (this.busy || !this.current) return;
-    this.busy = true;
-    try {
-      await this.finishComposition(); this.current.selection = this.readSelection();
-      clearTimeout(this.selectionTimer); this.textarea.readOnly = true;
-      await action();
-    } catch (e) { this.notice(String(e)); }
-    finally { this.finishOperation(); }
-  }
-  private finishOperation() {
-    this.busy = false; this.textarea.readOnly = false; this.renderStatus(); this.focusEditor();
-    const pending = this.pendingLifecycle; this.pendingLifecycle = undefined;
-    if (pending) void this.lifecycle(pending);
+  private async perform(action: () => Promise<void>, invalidateNav = false) {
+    if (this.booting) return;
+    await this.transitions.runExclusive(action, { invalidateNav });
   }
   private async lifecycle(action: 'hide' | 'quit') {
-    if (this.busy) { if (this.pendingLifecycle !== 'quit') this.pendingLifecycle = action; return; }
+    if (this.busy) { this.transitions.queueLifecycle(action); return; }
     if (!this.current) { await this.bridge.window('cancel').catch(() => {}); this.notice('便签尚未打开，请先重试打开。'); return; }
     await this.perform(async () => {
       try {
@@ -222,22 +239,38 @@ export class App {
         for (const session of this.sessions.values()) { if (!session.note.deleted_at) await session.checkpoint(action); }
         await this.bridge.window(action);
       } catch (e) { await this.bridge.window('cancel'); await this.bridge.window('show'); throw new Error(`无法${action === 'hide' ? '隐藏' : '退出'}：${e}。当前文字仍保留，请重试。`); }
-    });
+    }, true);
   }
   private async newNote() {
     await this.perform(async () => {
       await this.current!.checkpoint('switch');
       const note = await this.bridge.data<Note>({ type: 'create_note' });
       this.menu.close(); this.closePanel(); this.activate(note);
-    });
+    }, true);
   }
-  private async switchNote(id: string) {
-    await this.perform(async () => {
-      await this.current!.checkpoint('switch');
-      const note = this.sessions.get(id)?.note || await this.bridge.data<Note>({ type: 'get_note', id });
-      await this.bridge.data({ type: 'set_active', id });
-      this.closePanel(); this.activate(note);
-    });
+  private async switchNote(id: string, target?: SelectionTarget, kind: TransitionKind = 'switch') {
+    if (this.booting) return;
+    await this.transitions.transition(
+      { kind, noteId: id, selection: target },
+      {
+        beforeRead: async () => {
+          if (this.current) await this.current.checkpoint('switch');
+        },
+        resolve: async () => {
+          return this.sessions.get(id)?.note ?? await this.bridge.data<Note>({ type: 'get_note', id });
+        },
+        commit: async (note, ctx) => {
+          if (this.current && this.current.note.id !== note.id) {
+            await this.current.checkpoint('switch');
+          }
+          if (!ctx.isCurrent()) return;
+          await this.bridge.data({ type: 'set_active', id: note.id });
+          if (!ctx.isCurrent()) return;
+          this.closePanel();
+          this.activate(note, target);
+        },
+      },
+    );
   }
   private openPanel(mode: string, heading: string, html: string) {
     this.menu.close(); $('#panel-notice').hidden = true; this.panelMode = mode; $('#panel-title').textContent = heading; $('#panel-body').innerHTML = html;
@@ -264,7 +297,7 @@ export class App {
         const name = document.createElement('strong'); name.textContent = n.title;
         const preview = document.createElement('span'); preview.className = 'preview'; preview.textContent = n.preview || '没有更多内容';
         const meta = document.createElement('small'); meta.textContent = `${date(deleted ? n.deleted_at! : n.updated_at)}${deleted ? ' · 点击恢复' : ''}`;
-        row.append(name, preview, meta); row.onclick = () => deleted ? void this.restoreDeleted(n.id) : void this.switchNote(n.id);
+        row.append(name, preview, meta); row.onclick = () => deleted ? void this.restoreDeleted(n.id) : void this.switchNote(n.id, undefined, query ? 'search_jump' : 'switch');
         if (deleted) { list.append(row); continue; }
         const entry = document.createElement('div'); entry.className = 'note-entry';
         const remove = document.createElement('button'); remove.className = 'note-delete icon-button'; remove.type = 'button';
@@ -286,7 +319,7 @@ export class App {
       await this.loadList(false);
       this.notice('便签已移入回收站，可以随时恢复。');
       $('#search').focus();
-    });
+    }, true);
   }
   private async deleteNote() {
     await this.perform(async () => {
@@ -294,7 +327,7 @@ export class App {
       const next = await this.bridge.data<Note>({ type: 'trash_note', id: session.note.id, revision: session.note.revision });
       session.note.deleted_at = Date.now();
       this.menu.close(); this.closePanel(); this.activate(next); this.notice('便签已移入回收站，可以随时恢复。');
-    });
+    }, true);
   }
   private async restoreDeleted(id: string) {
     await this.perform(async () => {
@@ -303,7 +336,7 @@ export class App {
       const cached = this.sessions.get(id); if (cached) cached.note.deleted_at = null;
       await this.bridge.data({ type: 'set_active', id });
       this.closePanel(); this.activate(note); this.notice('便签已恢复。');
-    });
+    }, true);
   }
   private async openHistory() {
     await this.perform(async () => {
@@ -345,7 +378,7 @@ export class App {
       const note = await this.bridge.data<Note>({ type: 'restore_version', id: this.current!.note.id, version_id: version.id, expected_revision: this.current!.note.revision });
       this.current!.acceptRestored(note); this.markdown.set(note.content, this.current!.selection);
       this.closePanel(); this.notice('已恢复这个版本。恢复前的文字仍在版本历史中。');
-    });
+    }, true);
   }
   private openSettings() {
     if (!this.settings || this.busy) return;

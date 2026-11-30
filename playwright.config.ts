@@ -1,7 +1,7 @@
 import { defineConfig } from '@playwright/test';
 const ui = process.env.JOTMORI_TEST_UI_PORT || 1420;
 const bridge = process.env.JOTMORI_TEST_BRIDGE_PORT || 1421;
-const reuse = !process.env.CI && !process.env.JOTMORI_TEST_UI_PORT && !process.env.JOTMORI_TEST_BRIDGE_PORT;
+const reuse = false;
 export default defineConfig({
   testDir: './tests', testMatch: '*.spec.ts', workers: 1, fullyParallel: false,
   timeout: 30000, expect: { timeout: 6000 },
