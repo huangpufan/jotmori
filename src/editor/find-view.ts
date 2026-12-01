@@ -1,0 +1,124 @@
+import type { Selection } from '../history';
+import { visibleBoundary } from './offsets';
+import type { EditMode, SourceRange } from './types';
+import type { SelectionBridge } from './selection-bridge';
+import type { Links } from 'marked';
+import { offsetRuns } from './selection-bridge';
+import type { CaretGeometry } from './caret-geometry';
+import type { FieldCodec } from './field-codec';
+import type { FindMatch, FindReplaceController } from './find-replace';
+import type { FindHighlights } from './find-highlights';
+
+interface PaintView {
+  mode: EditMode;
+  preview: HTMLElement;
+  ranges: WeakMap<HTMLElement, SourceRange>;
+  links: Links;
+  find: FindReplaceController;
+  highlights: FindHighlights;
+}
+
+interface FindView extends PaintView {
+  bridge: SelectionBridge;
+  text: string;
+  composing: boolean;
+  prefix: string;
+  suffix: string;
+  input: HTMLTextAreaElement;
+  field: FieldCodec;
+  caret: CaretGeometry;
+  render(): void;
+  setSelection(selection: Selection): void;
+  resumeAt(selection: Selection, takeFocus: boolean): void;
+  showSource(text: string, selection: Selection): void;
+}
+
+const MAX_FIND_HIGHLIGHTS = 200;
+// Dense queries spend the input frame on the nearest matches.
+const TRUNCATED_FIND_HIGHLIGHTS = 32;
+
+export function validRange(start: number, end: number, length: number) {
+  return Number.isInteger(start) && Number.isInteger(end) && start >= 0 && start <= end && end <= length;
+}
+
+export function revealRange(start: number, end: number, mode: EditMode, view: FindView) {
+  if (view.composing || !validRange(start, end, view.text.length)) return;
+  const selection: Selection = { start, end, direction: 'forward' };
+  const takeFocus = view.preview.contains(document.activeElement);
+  if (mode === 'reading') {
+    if (view.mode !== 'reading') view.render();
+    view.setSelection(selection);
+    const range = view.highlights.active;
+    const match = view.find.matches[view.find.index];
+    if (range && match?.start === start && match.end === end) {
+      const box = range.getBoundingClientRect(), viewport = view.preview.getBoundingClientRect();
+      if (box.top < viewport.top || box.bottom > viewport.bottom) view.preview.scrollTop += box.top - viewport.top - viewport.height / 2;
+      return;
+    }
+    const from = view.bridge.renderedPoint(start), to = view.bridge.renderedPoint(end);
+    if (from && to && (from.node !== to.node || from.offset !== to.offset || start === end)) {
+      if (takeFocus) window.getSelection()?.setBaseAndExtent(from.node, from.offset, to.node, to.offset);
+      const owner = from.node instanceof Element ? from.node : from.node.parentElement;
+      owner?.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    // A destination, fence or other source-only match has no visible DOM range.
+    mode = 'source';
+  }
+  if (mode === view.mode && start >= view.prefix.length && end <= view.text.length - view.suffix.length) {
+    view.field.selectField(start - view.prefix.length, end - view.prefix.length, selection.direction);
+  } else if (mode === 'local' || mode === 'insertion') {
+    if (view.mode !== 'reading') view.render();
+    view.resumeAt(selection, takeFocus);
+  } else view.showSource(view.text, selection);
+  view.input.scrollIntoView({ block: 'nearest' });
+  view.caret.revealClickedCaret(view.preview.getBoundingClientRect().top + view.preview.clientHeight / 2);
+  if (takeFocus) view.input.focus({ preventScroll: true });
+  if (view.find.query) paintMatches(view, view.find.matches, view.find.index);
+}
+
+export function paintMatches(view: PaintView, matches: FindMatch[], active: number) {
+  const ranges = new Map<number, Range>();
+  if (view.mode === 'reading' && matches.length) {
+    const budget = view.find.truncated ? TRUNCATED_FIND_HIGHLIGHTS : MAX_FIND_HIGHLIGHTS;
+    let index = Math.max(0, Math.min(active - budget / 2, matches.length - budget));
+    const limit = Math.min(matches.length, index + budget);
+    const leaves = view.preview.getElementsByClassName('markdown-leaf');
+    for (let n = 0; index < limit; n++) {
+      const leaf = leaves.item(n) as HTMLElement | null;
+      if (!leaf) break;
+      const source = view.ranges.get(leaf);
+      if (!source) continue;
+      const { start, end } = source;
+      if (start >= matches[limit - 1].end) break;
+      while (index < limit && matches[index].end <= start) index++;
+      if (index >= limit) break;
+      if (matches[index].start >= end) continue;
+      const runs = offsetRuns(leaf, source.source, view.links);
+      const walker = document.createTreeWalker(leaf, NodeFilter.SHOW_TEXT);
+      let node = walker.nextNode() as Text | null, base = 0;
+      const point = (source: number) => {
+        const offset = visibleBoundary(runs, source - start);
+        while (node && offset > base + node.length) {
+          base += node.length; node = walker.nextNode() as Text | null;
+        }
+        if (node) return { node, offset: offset - base };
+      };
+      for (let i = index; i < limit && matches[i].start < end; i++) {
+        const a = point(Math.max(start, matches[i].start)), b = point(Math.min(end, matches[i].end));
+        if (!a || !b || (a.node === b.node && a.offset === b.offset)) continue;
+        // Several rendered leaves may contribute to a single source match.
+        let range = ranges.get(i);
+        if (!range) {
+          range = document.createRange();
+          // Start on the leaf instead of comparing each endpoint to the document root.
+          range.selectNodeContents(a.node);
+          range.setStart(a.node, a.offset);
+          ranges.set(i, range);
+        }
+        range.setEnd(b.node, b.offset);
+      }
+    }
+  }
+  view.highlights.show(Array.from(ranges, ([index, range]) => ({ range, active: index === active })));
+}

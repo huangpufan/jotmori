@@ -1,9 +1,17 @@
+import { clipboardText } from './html';
+import { deletionRange } from './offsets';
+import type { SelectionBridge } from './selection-bridge';
+import type { RenderTree } from './render-tree';
+import type { FieldCodec } from './field-codec';
+import type { CaretGeometry } from './caret-geometry';
 import type { Token } from 'marked';
 import { safeMarkedLexer } from './safe-marked';
-import type { EditorState, Selection } from '../history';
+import type { Selection } from '../history';
 import { isSafeExternalUrl } from './links';
 
-export type EditorCommand = EditorState & { inputType: string };
+import type { EditMode, EditorCommand } from './types';
+export type { EditorCommand } from './types';
+
 const listPrefix = /^([ \t]*)([-*+]|(\d{1,9})([.)]))([ \t]+)(?:\[([ xX])\]([ \t]+|$))?/;
 const quotePrefix = /^[ \t]*(?:>[ \t]*)+/;
 
@@ -228,4 +236,175 @@ export function insertLink(text: string, selection: Selection, pasted?: string):
   if (pasted !== undefined) return splice(text, start, end, replacement, 'insertFromPaste');
   const address = start + label.length + 3;
   return splice(text, start, end, replacement, 'insertLink', address, address + url.length);
+}
+
+interface EditingActions {
+  readonly text: string;
+  readonly mode: EditMode;
+  readonly composing: boolean;
+  readonly appendBreak: boolean;
+  readonly afterPaste: boolean;
+  readonly prefix: string;
+  readonly suffix: string;
+  selection: Selection;
+  getSelection(): Selection;
+  edit(start: number, end: number): void;
+  render(): void;
+  renderPaste(): void;
+  resumeAt(selection: Selection): void;
+  activateLeaf(leaf: HTMLElement, caret: number): void;
+  applyCommand(command: EditorCommand, inputType: string, keyboard?: boolean, defaultReparse?: boolean): boolean;
+  applyFieldEdit(selection: Selection, replacement: string, inputType: string): boolean;
+  replaceRenderedSelection(selection: Selection, replacement: string, inputType: string, before?: Selection): void;
+}
+
+export function editingHandlers(editor: EditingActions, tree: RenderTree, bridge: SelectionBridge,
+  field: FieldCodec, caretGeometry: CaretGeometry) {
+  const { preview, input } = tree;
+  function fieldKey(e: KeyboardEvent) {
+    if (e.isComposing || editor.composing || input.readOnly || input.disabled) return;
+    let command: EditorCommand | null = null;
+    if (!e.altKey && !e.ctrlKey && !e.metaKey) {
+      if (!e.shiftKey && editor.mode === 'local' && input.selectionStart === input.selectionEnd) {
+        if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && caretGeometry.moveToNeighbor(e.key === 'ArrowDown')) {
+          e.preventDefault();
+          return;
+        }
+        if (e.key === 'Backspace' && input.selectionStart === 0 && !input.closest('pre')) {
+          command = unwrapPrefix(editor.text, editor.prefix.length);
+        }
+      }
+      if (!e.shiftKey && e.key === 'Enter' && !editor.appendBreak) {
+        command = smartEnter(editor.text, editor.getSelection());
+      }
+      if (e.key === 'Tab' && !editor.appendBreak) command = indentList(editor.text, editor.getSelection(), e.shiftKey);
+    } else if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      const key = e.key.toLowerCase();
+      const shortcuts: Partial<Record<string, InlineFormat>> = { b: '**', i: '*', e: '`' };
+      const marker = e.shiftKey ? (key === 'x' || key === 's' ? '~~' : undefined) : shortcuts[key];
+      if (marker) command = toggleFormat(editor.text, editor.getSelection(), marker);
+      if (!e.shiftKey && key === 'k') command = insertLink(editor.text, editor.getSelection());
+    }
+    if (command) {
+      e.preventDefault();
+      const defaultReparse = editor.mode === 'local' && (e.key === 'Backspace' || e.key === 'Tab' ||
+        (e.key === 'Enter' && input.selectionEnd < input.value.length));
+      editor.applyCommand(command, command.inputType, true, defaultReparse);
+      return;
+    }
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && input.selectionStart === input.selectionEnd) {
+      const at = editor.getSelection().start;
+      const back = e.key === 'Backspace' && input.selectionStart === 0 && editor.prefix.match(/(?:\r\n|[\r\n])$/)?.[0];
+      const forward = e.key === 'Delete' && input.selectionEnd === input.value.length && editor.suffix.match(/^(?:\r\n|[\r\n])/)?.[0];
+      if (back || forward) {
+        e.preventDefault();
+        editor.replaceRenderedSelection({start: back ? at - back.length : at, end: forward ? at + forward.length : at, direction:'none'},
+          '', back ? 'deleteContentBackward' : 'deleteContentForward', editor.getSelection());
+        return;
+      }
+    }
+    if (e.key === 'Escape' && !e.isComposing) { e.preventDefault(); editor.render(); preview.focus({ preventScroll: true }); }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+      e.preventDefault(); editor.edit(0, editor.text.length); input.select();
+    }
+  }
+
+  // Chromium replaces a textarea selection with an empty string on image-only paste.
+  function fieldPaste(e: ClipboardEvent) {
+    const pasted = clipboardText(e.clipboardData);
+    if (pasted === undefined) { e.preventDefault(); return; }
+    if (input.disabled || input.readOnly || editor.composing) return;
+    const selection = editor.getSelection();
+    const command = insertLink(editor.text, selection, pasted);
+    if (command) { e.preventDefault(); editor.applyCommand(command, command.inputType, true); return; }
+    if (editor.mode === 'local' && input.closest('p,li') && !input.closest('pre,table')) {
+      const blocks = blockPaste(editor.text, selection, pasted);
+      if (blocks !== null) {
+        e.preventDefault();
+        if (editor.applyFieldEdit(selection, blocks, 'insertFromPaste')) editor.renderPaste();
+      }
+    }
+  }
+
+  function previewPaste(e: ClipboardEvent) {
+    if (e.target === input || input.readOnly || input.disabled || editor.composing) return;
+    const text = clipboardText(e.clipboardData);
+    if (text === undefined) return;
+    e.preventDefault();
+    const selected = bridge.renderedSelection();
+    const selection = selected ?? editor.getSelection();
+    const link = insertLink(editor.text, selection, text);
+    if (link) {
+      if (editor.mode !== 'reading' && selected) {
+        editor.edit(0, editor.text.length);
+        field.selectField(selected.start, selected.end, selected.direction);
+      } else editor.selection = selection;
+      editor.applyCommand(link, link.inputType);
+      return;
+    }
+    if (selected) { editor.replaceRenderedSelection(selected, text, 'insertFromPaste'); return; }
+    editor.edit(0, editor.text.length);
+    field.selectField(selection.start, selection.end, selection.direction);
+    if (editor.applyFieldEdit(selection, text, 'insertFromPaste')) editor.renderPaste();
+  }
+
+  function previewCut(e: ClipboardEvent) {
+    if (e.target === input || input.disabled || input.readOnly || editor.composing) return;
+    const selection = bridge.renderedSelection();
+    if (!selection || !e.clipboardData) return;
+    e.clipboardData.setData('text/plain', window.getSelection()!.toString());
+    e.preventDefault(); editor.replaceRenderedSelection(selection, '', 'deleteByCut');
+  }
+
+  function previewKey(e: KeyboardEvent) {
+    const target = e.target instanceof Element ? e.target : preview;
+    if (target === input || target.closest('button') || input.disabled || input.readOnly || editor.composing) return;
+    const selection = bridge.renderedSelection();
+    const deletion = e.key === 'Backspace' || e.key === 'Delete';
+    const typing = !e.ctrlKey && !e.metaKey && !e.altKey && Array.from(e.key).length === 1;
+    const ime = e.isComposing || e.key === 'Process';
+    const pasteEnter = editor.afterPaste && target === preview && e.key === 'Enter';
+    if (ime) {
+      if (!selection) editor.resumeAt(bridge.keyboardSelection(target, editor.getSelection(), editor.text.length));
+      return;
+    }
+    if (typing || deletion || (e.key === 'Enter' && (selection || pasteEnter))) {
+      e.preventDefault();
+      const replacement = deletion ? '' : typing ? e.key : '\n';
+      const inputType = deletion ? (e.key === 'Backspace' ? 'deleteContentBackward' : 'deleteContentForward')
+        : typing ? 'insertText' : 'insertLineBreak';
+      if (selection) {
+        editor.replaceRenderedSelection(selection, replacement, inputType);
+        return;
+      }
+      const caret = bridge.keyboardSelection(target, editor.getSelection(), editor.text.length);
+      editor.resumeAt(caret);
+      const range = deletion && caret.start === caret.end
+        ? { ...caret, ...deletionRange(editor.text, caret.start, e.key === 'Backspace') } : caret;
+      if (range.start < editor.prefix.length || range.end > editor.text.length - editor.suffix.length) {
+        editor.replaceRenderedSelection(range, replacement, inputType, caret);
+      } else if (replacement || range.start !== range.end) {
+        editor.applyFieldEdit(range, replacement, inputType);
+      }
+      return;
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const block = target.closest<HTMLElement>('.markdown-block');
+      const leaf = block ? bridge.resolveLeaf(block, target) : tree.leaves(preview).find(el => {
+        const range = tree.ranges.get(el)!; return range.start <= editor.selection.start && range.end >= editor.selection.start;
+      });
+      if (leaf) {
+        const caret = block ? 0 : editor.selection.start - tree.ranges.get(leaf)!.start;
+        editor.activateLeaf(leaf, caret);
+      } else if (!block) {
+        const caret = editor.selection.start;
+        editor.edit(caret, caret);
+      }
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); editor.edit(0, editor.text.length); input.select(); }
+  }
+
+  return { fieldKey, fieldPaste, previewPaste, previewCut, previewKey };
 }
