@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createI18n, resolveLocale, type MessageKey } from '../src/i18n';
+import { NoteSession } from '../src/session';
+import type { Data, Note } from '../src/types';
 import { enUS } from '../src/i18n/en-US';
 import { zhCN } from '../src/i18n/zh-CN';
 import {
@@ -26,6 +28,22 @@ describe('localization', () => {
   it('discloses that previously created external backups retain their copies', () => {
     expect(zhCN.emptyTrashConfirmBody).toContain('此前创建的外部备份仍保留其中的副本');
     expect(enUS.emptyTrashConfirmBody).toContain('External backups created earlier still retain their copies');
+  });
+
+  it('reports save conflicts in the selected language and preserves the unsaved text', async () => {
+    const note: Note = { id: 'one', content: '', revision: 0, updated_at: 0, deleted_at: null, selection_start: 0, selection_end: 0 };
+    const data: Data = async <T>() => ({ revision: 0, committed: false }) as T;
+    const session = new NoteSession(note, data, () => {});
+    const i18n = createI18n('en-US');
+    session.t = i18n.t;
+    try {
+      session.edit('pending', session.selection);
+      await expect(session.flush()).rejects.toThrow(enUS.saveConflict);
+      i18n.setSetting('zh-CN');
+      expect(session.error).toBe(zhCN.saveConflict);
+      expect(session.saved).toBe(false);
+      expect(session.note.content).toBe('pending');
+    } finally { session.cancelTimers(); }
   });
 
   it('resolves system preferences and explicit overrides', () => {

@@ -1,6 +1,5 @@
 import { isBackdropClick } from '../ui/dom';
-import { enUS } from '../i18n/en-US';
-import type { ResolvedLocale } from '../i18n';
+import { createI18n, reasonLabel, type ResolvedLocale } from '../i18n';
 import type { HistoryHit, SearchHit, SearchPaletteActions, TagSummary } from './types';
 
 export function renderHighlightedSnippet(snippet: string, matchStart: number, matchEnd: number): DocumentFragment {
@@ -58,7 +57,7 @@ export class PaletteDialog {
   private activate: (() => void)[] = [];
   private active = -1;
 
-  constructor(root: HTMLElement, title: string, onInput: () => void, private onClose: () => void) {
+  constructor(root: HTMLElement, title: string, onInput: () => void, private onClose: () => void, closeLabel = createI18n('zh-CN').t('closeFind')) {
     const id = 'palette-' + ++nextPalette;
     const header = document.createElement('div');
     header.className = 'panel-header';
@@ -66,7 +65,7 @@ export class PaletteDialog {
     heading.id = id + '-title';
     heading.textContent = title;
     const close = button('×', () => this.close());
-    close.setAttribute('aria-label', '关闭 / Close');
+    close.setAttribute('aria-label', closeLabel);
     header.append(heading, close);
     const label = document.createElement('label');
     label.className = 'search';
@@ -166,41 +165,26 @@ export class PaletteDialog {
   destroy() { this.close(); this.dialog.remove(); }
 }
 
-const reasons: Record<string, string> = {
-  create: '新建', idle: '停笔保存', interval: '编辑中保存', switch: '切换便签', hide: '隐藏前',
-  quit: '退出前', history: '查看历史前', before_restore: '恢复前的正文', restore: '恢复版本', delete: '删除前', current: '当前正文',
-};
-
 const dateOptions = {
   year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
   second: '2-digit', fractionalSecondDigits: 3, hour12: false,
 } as const;
-const timestamp = new Intl.DateTimeFormat('zh-CN', dateOptions);
-const englishTimestamp = new Intl.DateTimeFormat('en-US', dateOptions);
+const badgeFormats = {
+  'zh-CN': { i18n: createI18n('zh-CN'), date: new Intl.DateTimeFormat('zh-CN', dateOptions) },
+  'en-US': { i18n: createI18n('en-US'), date: new Intl.DateTimeFormat('en-US', dateOptions) },
+};
 
 export function disappearanceBadge(hit: HistoryHit, locale: ResolvedLocale = 'zh-CN') {
-  if (locale === 'en-US') {
-    if (hit.disappeared_at === null && hit.still_in_current) return 'Still present in current note';
-    const reason = (key: string | null) => {
-      if (key === 'current') return 'Current note';
-      return enUS[`reason.${key}` as keyof typeof enUS] ?? enUS['reason.unknown'];
-    };
-    const from = `${englishTimestamp.format(hit.version_created_at)} (${reason(hit.version_reason)})`;
-    if (hit.disappeared_at === null) return `Disappeared after ${from}`;
-    const endReason = hit.note_deleted && hit.disappeared_reason === 'delete' && hit.disappeared_before_version_id === null
-      ? 'Moved to Trash' : reason(hit.disappeared_reason);
-    const to = `${englishTimestamp.format(hit.disappeared_at)} (${endReason})`;
-    const interval = hit.disappeared_before_version_id === null
-      ? `Disappeared after ${from}, by ${to}` : `Disappeared between ${from} and ${to}`;
-    return hit.still_in_current ? interval + ', now present again' : interval;
-  }
-  if (hit.disappeared_at === null) return '当前正文仍有这段文字';
-  const reasonLabel = (reason: string | null) => reasons[reason ?? ''] ?? reason ?? '保存版本';
-  const endReason = hit.note_deleted && hit.disappeared_before_version_id === null && hit.disappeared_reason === 'delete'
-    ? '移入回收站' : reasonLabel(hit.disappeared_reason);
-  const interval = '在 ' + timestamp.format(hit.version_created_at) + '（' + reasonLabel(hit.version_reason) +
-    '） 与 ' + timestamp.format(hit.disappeared_at) + '（' + endReason + '） 之间消失';
-  return hit.still_in_current ? interval + '，当前正文已重新出现' : interval;
+  const { date, i18n: { t } } = badgeFormats[locale];
+  if (hit.disappeared_at === null && hit.still_in_current) return t('stillInCurrent');
+  const from = t('datedReason', { date: date.format(hit.version_created_at), reason: reasonLabel(t, hit.version_reason) });
+  if (hit.disappeared_at === null) return t('disappearedAfter', { from });
+  const betweenVersions = hit.disappeared_before_version_id !== null;
+  const endReason = !betweenVersions && hit.note_deleted && hit.disappeared_reason === 'delete'
+    ? t('movedToTrash') : reasonLabel(t, hit.disappeared_reason);
+  const to = t('datedReason', { date: date.format(hit.disappeared_at), reason: endReason });
+  const interval = t(betweenVersions ? 'disappearedBetween' : 'disappearedBy', { from, to });
+  return hit.still_in_current ? t('reappeared', { interval }) : interval;
 }
 
 export function snippetNode(hit: HistoryHit | SearchHit, tag: 'p' | 'span' = 'p') {
@@ -232,8 +216,9 @@ export class SearchPaletteController {
   private starred = false;
   private tag: string | null = null;
 
-  constructor(root: HTMLElement, private actions: SearchPaletteActions, private limit = 20) {
-    this.view = new PaletteDialog(root, '搜索便签', () => void this.refresh(), () => this.cancel());
+  constructor(root: HTMLElement, private actions: SearchPaletteActions, private limit = 20,
+    private i18n = createI18n('zh-CN')) {
+    this.view = new PaletteDialog(root, i18n.t('searchNotes'), () => void this.refresh(), () => this.cancel(), i18n.t('closeFind'));
     Object.assign(this.view.controls.style, { display: 'flex', overflowX: 'auto', flexShrink: '0' });
   }
 
@@ -265,7 +250,7 @@ export class SearchPaletteController {
     } catch (e) {
       if (!signal.aborted) {
         const error = document.createElement('span');
-        error.textContent = '标签加载失败 · ' + String(e);
+        error.textContent = this.i18n.t('tagsFailed', { error: String(e) });
         this.view.controls.append(error);
       }
     }
@@ -287,9 +272,9 @@ export class SearchPaletteController {
       el.setAttribute('aria-pressed', String(active));
       controls.append(el);
     };
-    pill('搜索历史版本', this.history, () => this.toggleHistory());
+    pill(this.i18n.t('searchVersions'), this.history, () => this.toggleHistory());
     if (this.history) return;
-    pill('仅星标', this.starred, () => { this.starred = !this.starred; this.filterChanged(); });
+    pill(this.i18n.t('starredOnly'), this.starred, () => { this.starred = !this.starred; this.filterChanged(); });
     for (const { tag, count } of this.tags) {
       pill('#' + tag + ' (' + count + ')', tag === this.tag, () => {
         this.tag = this.tag === tag ? null : tag;
@@ -310,30 +295,30 @@ export class SearchPaletteController {
     const query = this.view.input.value;
     this.view.clear();
     if (this.history && !query) {
-      this.view.status.textContent = '输入要找回的文字';
+      this.view.status.textContent = this.i18n.t('historySearchPlaceholder');
       return;
     }
-    this.view.status.textContent = '搜索中…';
+    this.view.status.textContent = this.i18n.t('searching');
     try {
       if (this.history) {
         const result = await this.actions.searchHistory(query, this.limit, signal);
         if (signal.aborted) return;
-        this.view.status.textContent = result.cancelled ? '搜索已取消' : result.hits.length ? '' : '历史版本中没有匹配的文字';
+        this.view.status.textContent = result.cancelled ? this.i18n.t('searchCancelled') : result.hits.length ? '' : this.i18n.t('noMatchingVersions');
         for (const hit of result.hits) this.historyRow(hit, signal);
       } else {
         const hits = await this.actions.searchNotes({
           query, deleted: this.deleted, tag: this.tag, starred_only: this.starred, limit: this.limit,
         }, signal);
         if (signal.aborted) return;
-        this.view.status.textContent = hits.length ? '' : '没有匹配的便签';
+        this.view.status.textContent = hits.length ? '' : this.i18n.t('noMatchingNotes');
         for (const hit of hits) this.noteRow(hit, query, signal);
         if (query && !hits.length) {
-          const cta = button('没找到？搜索历史版本（找回删掉的句子）', () => this.toggleHistory());
+          const cta = button(this.i18n.t('historyRecoveryCta'), () => this.toggleHistory());
           this.view.addRow([cta], () => cta.click());
         }
       }
     } catch (e) {
-      if (!signal.aborted) this.view.status.textContent = '搜索失败 · ' + String(e);
+      if (!signal.aborted) this.view.status.textContent = this.i18n.t('searchFailed', { error: String(e) });
     }
   }
 
@@ -345,7 +330,7 @@ export class SearchPaletteController {
         await run();
         if (signal.aborted) return;
         if (close) this.close();
-        else this.view.status.textContent = '已复制片段';
+        else this.view.status.textContent = this.i18n.t('copiedSnippet');
       } catch (e) {
         if (!signal.aborted) this.view.status.textContent = String(e);
       } finally { el.disabled = false; }
@@ -365,9 +350,9 @@ export class SearchPaletteController {
   }
 
   private historyRow(hit: HistoryHit, signal: AbortSignal) {
-    const content = historyHitContent(hit, 'zh-CN', hit.note_title + (hit.note_deleted ? '（回收站）' : ''));
-    const copy = this.action('仅复制片段', () => this.actions.onCopySnippet(hit.snippet), signal, false);
-    const restore = this.action('恢复为新便签', () => this.actions.onRestoreAsNew(hit), signal, true);
+    const content = historyHitContent(hit, this.i18n.getLocale(), hit.note_title + (hit.note_deleted ? ' · ' + this.i18n.t('trash') : ''));
+    const copy = this.action(this.i18n.t('copySnippetOnly'), () => this.actions.onCopySnippet(hit.snippet), signal, false);
+    const restore = this.action(this.i18n.t('restoreAsNew'), () => this.actions.onRestoreAsNew(hit), signal, true);
     copy.className = 'secondary';
     restore.className = 'primary';
     this.view.addRow([...content, copy, restore], () => copy.click());

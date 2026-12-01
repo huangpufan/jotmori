@@ -1,15 +1,21 @@
+import { createI18n } from './i18n';
 import { EditHistory, type EditDelta, type Selection } from './history';
 import { TextMetricsCache } from './text-metrics';
 import type { Data, Note } from './types';
 
+const defaultT = createI18n('zh-CN').t;
+const revisionConflict = Symbol('revisionConflict');
+
 export class NoteSession {
+  t = defaultT;
   readonly history: EditHistory;
   private readonly metrics = new TextMetricsCache();
   private dirtySnapshot = false;
   note: Note;
   selection: Selection;
   acknowledged: number;
-  error = '';
+  private saveFailure: string | typeof revisionConflict = '';
+  get error() { return this.saveFailure === revisionConflict ? this.t('saveConflict') : this.saveFailure; }
   versionError = '';
   private selectionWrite: Promise<unknown> = Promise.resolve();
   private pending = new Set<Promise<void>>();
@@ -37,7 +43,7 @@ export class NoteSession {
     else this.metrics.set(text);
     this.dirtySnapshot = true;
     this.note.content = text; this.selection = selection; this.note.revision++; this.note.updated_at = Date.now();
-    this.error = ''; void this.submit(); this.schedule();
+    this.saveFailure = ''; void this.submit(); this.schedule();
   }
   stepHistory(redo: boolean) {
     const next = redo ? this.history.redo(this.state) : this.history.undo(this.state);
@@ -54,10 +60,13 @@ export class NoteSession {
     const promise = this.data<{ revision: number; committed: boolean }>({ type: 'save_note', id: this.note.id,
       content: this.note.content, revision, selection_start: this.selection.start, selection_end: this.selection.end })
       .then(ack => {
-        if (!ack.committed || ack.revision !== revision) throw new Error('保存修订冲突，请保留当前文字并重试');
+        if (!ack.committed || ack.revision !== revision) {
+          if (revision === this.note.revision) this.saveFailure = revisionConflict;
+          return;
+        }
         this.acknowledged = Math.max(this.acknowledged, revision);
-        if (revision === this.note.revision) this.error = '';
-      }).catch(e => { if (revision === this.note.revision) this.error = String(e); })
+        if (revision === this.note.revision) this.saveFailure = '';
+      }).catch(e => { if (revision === this.note.revision) this.saveFailure = String(e); })
       .finally(() => { this.pending.delete(promise); this.changed(); });
     this.pending.add(promise); this.changed(); return promise;
   }
@@ -65,7 +74,7 @@ export class NoteSession {
     // Boundary callers freeze edits first. Normal acknowledgements never rewrite textarea.value.
     await Promise.all([...this.pending]);
     if (!this.saved) await this.submit();
-    if (!this.saved) throw new Error(this.error || '正文尚未保存，请重试');
+    if (!this.saved) throw new Error(this.error || this.t('saveFailed'));
     await this.saveSelection();
   }
   saveSelection() {
@@ -93,7 +102,7 @@ export class NoteSession {
     this.history.breakGroup(); this.note = { ...note }; this.selection = selection;
     this.cancelTimers();
     this.metrics.set(note.content); this.dirtySnapshot = !alreadySnapshotted;
-    this.acknowledged = note.revision; this.error = ''; this.versionError = ''; this.changed();
+    this.acknowledged = note.revision; this.saveFailure = ''; this.versionError = ''; this.changed();
   }
   private schedule() {
     clearTimeout(this.idleTimer);

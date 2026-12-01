@@ -1,6 +1,6 @@
 import { version } from '../../package.json';
 import type { MessageKey } from '../i18n';
-import { DEFAULT_FONT_SIZE, type ZoomAction } from '../settings/font-zoom';
+import { DEFAULT_FONT_SIZE, MIN_FONT_SIZE, MAX_FONT_SIZE, type ZoomAction } from '../settings/font-zoom';
 import { mountShortcutRecorder } from '../settings/shortcut-recorder';
 import type { MaintenanceService } from '../services/maintenance';
 import type { NoteActions } from '../shell/note-actions';
@@ -27,7 +27,7 @@ export class SettingsPanel {
     this.host.openPanel('settings', t('settings'), `<div class="settings-content">
       <fieldset><legend data-label="appearance"></legend><div class="theme-options"><label><input type="radio" name="theme" value="system"/><span data-label="themeSystem"></span></label><label><input type="radio" name="theme" value="light"/><span data-label="themeLight"></span></label><label><input type="radio" name="theme" value="dark"/><span data-label="themeDark"></span></label></div></fieldset>
       <fieldset><legend data-label="language"></legend><div class="theme-options"><label><input type="radio" name="locale" value="system"/><span data-label="langSystem"></span></label><label><input type="radio" name="locale" value="zh-CN"/><span data-label="langZh"></span></label><label><input type="radio" name="locale" value="en-US"/><span data-label="langEn"></span></label></div></fieldset>
-      <fieldset><legend data-label="fontSizeLabel"></legend><div class="zoom-controls"><button id="font-dec" class="secondary" type="button">A-</button><span id="font-size-val"></span><button id="font-inc" class="secondary" type="button">A+</button><button id="font-reset" class="secondary" type="button" data-label="zoomReset"></button></div></fieldset>
+      <fieldset><legend data-label="fontSizeLabel"></legend><div class="zoom-controls"><button id="font-dec" aria-label="${t('zoomOutLabel')}" class="secondary" type="button">A-</button><span id="font-size-val"></span><button id="font-inc" aria-label="${t('zoomInLabel')}" class="secondary" type="button">A+</button><button id="font-reset" class="secondary" type="button" data-label="zoomReset"></button></div></fieldset>
       <fieldset><legend data-label="startup"></legend><label class="check-option"><input id="autostart" type="checkbox"/><span data-label="autostartLabel"></span></label><p class="help" data-label="autostartHelp"></p></fieldset>
       <form id="shortcut-form"><label class="setting-label" for="shortcut-input" data-label="shortcutLabel"></label><div class="shortcut-field"><input id="shortcut-input" aria-describedby="shortcut-help" autocomplete="off" spellcheck="false"/><button id="shortcut-record" class="secondary" type="button" data-label="shortcutRecord"></button><button class="secondary" type="submit" data-label="shortcutApply"></button></div><p id="shortcut-help" class="help" data-label="shortcutRecordHint"></p><p id="shortcut-result" class="help" role="status"></p></form>
       <div class="setting-info"><label class="setting-label" data-label="captureShortcutLabel"></label><div class="shortcut-field"><button id="capture-shortcut-record" class="secondary shortcut-recorder" type="button"></button><button id="capture-shortcut-clear" class="secondary" type="button" data-label="shortcutClear"></button></div><p id="capture-shortcut-result" class="help" role="status"></p></div>
@@ -73,8 +73,10 @@ export class SettingsPanel {
 
     const syncFontLabel = () => {
       if (!currentPanel()) return;
-      const el = document.querySelector('#font-size-val');
-      if (el) el.textContent = `${this.preferences.settings?.font_size ?? DEFAULT_FONT_SIZE} px`;
+      const size = this.preferences.settings?.font_size ?? DEFAULT_FONT_SIZE;
+      $('#font-size-val').textContent = `${size} px`;
+      $<HTMLButtonElement>('#font-dec').disabled = size <= MIN_FONT_SIZE;
+      $<HTMLButtonElement>('#font-inc').disabled = size >= MAX_FONT_SIZE;
     };
     syncFontLabel();
     $('#font-dec').onclick = () => void this.preferences.applyZoom('out').then(syncFontLabel);
@@ -151,7 +153,7 @@ export class SettingsPanel {
         stopRecording = undefined;
       };
       observer.observe(shortcutInput, { attributes: true, attributeFilter: ['class', 'aria-busy'] });
-      recordButton.textContent = t('shortcutRecording');
+      recordButton.textContent = t('shortcutCancel');
       shortcutInput.click();
     };
     this.host.onPanelClose(() => stopRecording?.());

@@ -1,3 +1,4 @@
+import { translate } from '../i18n';
 import type { Token, Tokens } from 'marked';
 import type { Mark } from './types';
 import { sanitizedFragment } from './html';
@@ -11,7 +12,7 @@ export function blankLine(text: string, start: number, mark: Mark) {
   line.className = 'markdown-blank-line';
   line.textContent = text;
   mark(line, start, start + text.length);
-  line.setAttribute('aria-label', '编辑空行');
+  line.setAttribute('aria-label', translate(document.documentElement.lang === 'en-US' ? 'en-US' : 'zh-CN', 'editBlankLine'));
   return line;
 }
 

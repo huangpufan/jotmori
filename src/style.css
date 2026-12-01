@@ -32,14 +32,14 @@ svg { width: 18px; height: 18px; flex-shrink: 0; }
 #save-status.failed { color: var(--danger); }
 .failed .status-dot { background: var(--danger); opacity: 1; }
 .pending .status-dot { background: var(--blue); }
-.notice { display: flex; align-items: flex-start; font-size: 12px; line-height: 1.65; background: var(--tint); padding: 8px 10px 8px 18px; gap: 6px; border-block: 1px solid var(--line); }
+.notice { display: flex; flex-wrap: wrap; overflow-wrap: anywhere; align-items: flex-start; font-size: 12px; line-height: 1.65; background: var(--tint); padding: 8px 10px 8px 18px; gap: 6px; border-block: 1px solid var(--line); }
 #notice-text { flex: 1; overflow-wrap: anywhere; max-height: 100px; overflow-y: auto; }
 .notice .icon-button { width: 22px; height: 22px; }
 .notice svg { width: 14px; height: 14px; }
 .loading { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 18px; align-items: center; justify-content: center; font-size: 13px; color: var(--muted); background: var(--paper); }
 .loading button { padding: 8px 24px; color: var(--blue); }
 dialog { color: var(--ink); background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); padding: 0; }
-dialog::backdrop { background: #15213a18; }
+dialog::backdrop { background: var(--dialog-scrim); }
 .more-menu { position: fixed; inset: 49px 10px auto auto; margin: 0; width: 222px; border-radius: 9px; padding: 5px; }
 .more-menu button { display: flex; align-items: center; text-align: left; width: 100%; gap: 10px; padding: 10px 11px; border-radius: 5px; font-size: 13px; }
 .more-menu button span { margin-left: auto; color: var(--muted); font-size: 11px; }
@@ -87,8 +87,8 @@ legend, .setting-label { display: block; padding: 0; font-size: 12px; font-weigh
 .theme-options input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .check-option { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
 .check-option input { accent-color: var(--blue); }
-.shortcut-field { display: flex; align-items: center; gap: 8px; }
-.shortcut-field input { min-width: 0; width: 100%; border: 1px solid var(--line); background: var(--paper); font-size: 13px; border-radius: 5px; padding: 8px 10px; }
+.shortcut-field { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.shortcut-field input { flex: 1 1 12ch; min-width: 0; max-width: 100%; border: 1px solid var(--line); background: var(--paper); font-size: 13px; border-radius: 5px; padding: 8px 10px; }
 .help, .setting-info p { font-size: 11px; line-height: 1.8; color: var(--muted); margin: 8px 0; }
 #shortcut-result { color: var(--blue); }
 .setting-info { border-top: 1px solid var(--line); margin-top: 21px; padding-top: 15px; }
@@ -131,7 +131,7 @@ legend, .setting-label { display: block; padding: 0; font-size: 12px; font-weigh
 /* Local editing keeps the semantic parent (list marker, heading, quote, table). */
 .markdown-leaf { cursor: text; }
 li > span.markdown-leaf { display: block; }
-.markdown-leaf:focus-visible { outline: none; }
+.markdown-leaf:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .markdown-leaf #editor { font: inherit; line-height: inherit; margin: 0; }
 .markdown-block pre code.markdown-leaf { display: block; }
 .markdown-block td:has(#editor), .markdown-block th:has(#editor) { vertical-align: top; }

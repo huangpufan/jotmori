@@ -2,3 +2,22 @@
 @import './panels.css';
 @import './history-diff.css';
 @import './settings.css';
+
+@media (forced-colors: active) {
+  button { border: 1px solid ButtonBorder; }
+  dialog, dialog.panel, .note-window, .diff-view, .status-dot { border: 1px solid CanvasText; }
+  .note-row.selected, .note-row[aria-selected="true"], .version-row[aria-pressed="true"],
+  .theme-options label:has(input:checked), #pin[aria-pressed="true"], .filter-chip[aria-pressed="true"] {
+    border: 1px solid CanvasText;
+    outline: 1px solid Highlight;
+    outline-offset: -3px;
+  }
+  #pin[aria-pressed="true"]::after { background: Highlight; }
+  .diff-line.insert, .diff-line.delete { border-inline-start: 1px solid CanvasText; }
+  .diff-line.delete { border-inline-start-style: dashed; }
+  .markdown-leaf:focus-visible, button:focus-visible { outline: 2px solid Highlight; }
+  .writing .jot-find-overlay i { border: 1px dotted CanvasText; }
+  .writing .jot-find-overlay i.current { border: 2px solid Highlight; }
+  .markdown-document ::highlight(jot-find-match) { background: Mark; color: MarkText; }
+  .markdown-document ::highlight(jot-find-current) { background: Highlight; color: HighlightText; }
+}

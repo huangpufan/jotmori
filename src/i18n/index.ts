@@ -7,6 +7,13 @@ export type MessageKey = keyof typeof zhCN;
 type Params = Readonly<Record<string, string | number>>;
 const messages = { 'zh-CN': zhCN, 'en-US': enUS };
 
+export function translate(locale: ResolvedLocale, key: MessageKey, params?: Params): string {
+  const template = messages[locale][key];
+  if (!params) return template;
+  return template.replace(/\{(\w+)\}/g, (token, name: string) =>
+    Object.hasOwn(params, name) ? String(params[name]) : token);
+}
+
 export function resolveLocale(setting: LocaleSetting, navigatorLanguage?: string): ResolvedLocale {
   if (setting !== 'system') return setting;
   const language = navigatorLanguage ?? (typeof window !== 'undefined' ? window.navigator.language : '');
@@ -21,10 +28,7 @@ export function createI18n(initialSetting: LocaleSetting = 'system', navigatorLa
   let numbers = new Intl.NumberFormat(locale);
 
   function t(key: MessageKey, params?: Params): string {
-    const template = messages[locale][key];
-    if (!params) return template;
-    return template.replace(/\{(\w+)\}/g, (token, name: string) =>
-      Object.hasOwn(params, name) ? String(params[name]) : token);
+    return translate(locale, key, params);
   }
 
   return {
@@ -54,3 +58,24 @@ export function createI18n(initialSetting: LocaleSetting = 'system', navigatorLa
 }
 
 export type I18n = ReturnType<typeof createI18n>;
+
+// History search and the version list receive the same host reason codes.
+export function reasonLabel(t: I18n['t'], reason: string | null) {
+  switch (reason) {
+    case 'create': return t('reason.create');
+    case 'idle': return t('reason.idle');
+    case 'interval': return t('reason.interval');
+    case 'switch': return t('reason.switch');
+    case 'hide': return t('reason.hide');
+    case 'quit': return t('reason.quit');
+    case 'history': return t('reason.history');
+    case 'before_restore': return t('reason.before_restore');
+    case 'restore': return t('reason.restore');
+    case 'delete': return t('reason.delete');
+    case 'capture': return t('reason.capture');
+    case 'import': return t('reason.import');
+    case 'restore_as_new': return t('reason.restore_as_new');
+    case 'current': return t('reason.current');
+    default: return t('reason.unknown');
+  }
+}

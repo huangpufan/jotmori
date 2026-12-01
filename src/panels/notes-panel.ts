@@ -35,6 +35,7 @@ export class NotesPanelController {
     if (this.host.mode !== 'notes') return;
     const t = this.actions.i18n.t;
     $('#filter-starred').hidden = history;
+    $('#filter-starred').title = this.searchStarredOnly ? t('allNotes') : t('starredOnly');
     $('#tag-strip').hidden = history;
     $('#toggle-history-search').setAttribute('aria-pressed', String(history));
     $<HTMLInputElement>('#search').placeholder = history ? t('historySearchPlaceholder') : t('searchPlaceholder');
@@ -270,7 +271,7 @@ export class NotesPanelController {
         remove.innerHTML = icon('trash');
         if (deleted) {
           remove.title = t('purgeNote');
-          remove.setAttribute('aria-label', `${t('purgeNote')}：${n.title}`);
+          remove.setAttribute('aria-label', t('purgeNamedNote', { title: n.title }));
           remove.onclick = () => void this.purgeTrashedNote(n.id, n.title);
         } else {
           remove.title = t('moveToTrash');
@@ -343,7 +344,7 @@ export class NotesPanelController {
     host.hidden = false;
     host.replaceChildren();
     const msg = document.createElement('span');
-    msg.textContent = `${t('purgeNote')}「${noteTitle}」？${t('purgeConfirmBody')}`;
+    msg.textContent = t('purgeQuestion', { title: noteTitle, body: t('purgeConfirmBody') });
     const confirmBtn = document.createElement('button');
     confirmBtn.type = 'button';
     confirmBtn.className = 'primary danger';
@@ -384,7 +385,7 @@ export class NotesPanelController {
     host.hidden = false;
     host.replaceChildren();
     const msg = document.createElement('span');
-    msg.textContent = `${t('emptyTrashConfirmTitle')}（${expected.length}）${t('emptyTrashConfirmBody')}`;
+    msg.textContent = t('emptyTrashConfirmTitle', { count: expected.length, body: t('emptyTrashConfirmBody') });
     const confirmBtn = document.createElement('button');
     confirmBtn.type = 'button';
     confirmBtn.className = 'primary danger';

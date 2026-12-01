@@ -7,47 +7,24 @@
   padding: 12px 40px 12px 14px;
 }
 
-.markdown-block[data-code-lang] {
-  position: relative;
-}
-
-.markdown-block[data-code-lang]::before {
-  content: attr(data-code-lang);
-  position: absolute;
-  z-index: 1;
-  inset: 7px 5px auto auto;
-  max-width: 32px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--muted);
-  font: 10px/1.5 Consolas, monospace;
-  pointer-events: none;
-}
-
 @media (hover: hover) {
-  .code-copy { opacity: 0; }
+  .code-copy { opacity: .75; }
   .markdown-block:hover .code-copy,
   .markdown-block:focus-within .code-copy,
   .code-copy.copied { opacity: 1; }
 }
 
-.markdown-block:hover[data-code-lang]::before,
-.markdown-block:focus-within[data-code-lang]::before,
-.markdown-block:has(.code-copy.copied)::before {
-  visibility: hidden;
-}
-
-@media (hover: none) {
-  .markdown-block:has(.code-copy)::before { display: none; }
-}
+.markdown-document ::highlight(jot-find-match) { background: var(--find-match); color: var(--find-text); }
+.markdown-document ::highlight(jot-find-current) { background: var(--find-current); color: var(--find-text); }
+.writing .jot-find-overlay i { background: color-mix(in srgb, var(--find-match) 45%, transparent); }
+.writing .jot-find-overlay i.current { background: color-mix(in srgb, var(--find-current) 60%, transparent); }
 
 .statusbar {
   gap: 6px;
   padding-inline: clamp(8px, 4vw, 24px);
 }
 
-#mode-toggle, .tag-pill, .starred-filter {
+#mode-toggle, .zoom-pill, .tag-pill, .starred-filter {
   border: 1px solid var(--line);
   border-radius: 999px;
   padding: 2px 7px;
@@ -71,7 +48,12 @@
   font-variant-numeric: tabular-nums;
 }
 
-#zoom-indicator:empty, #zoom-indicator[data-size="16"] { display: none; }
+.statusbar-right { display: flex; align-items: center; gap: 6px; min-width: 0; }
+#save-status { min-width: 0; }
+#save-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.status-dot, #mode-toggle { flex: none; }
+.zoom-pill { font-variant-numeric: tabular-nums; }
+
 
 .loading-actions { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; }
 .loading-actions button { border-radius: 5px; }

@@ -9,6 +9,8 @@ const button = (id: string, label: string, glyph: string) =>
   `<button id="${id}" class="icon-button" type="button" aria-label="${label}" title="${label}">${icon(glyph)}</button>`;
 
 export class ChromeView {
+  private fontSize = DEFAULT_FONT_SIZE;
+
   constructor(readonly i18n: I18n) {
     const t = this.i18n.t;
     const brand = this.brandName();
@@ -30,24 +32,43 @@ export class ChromeView {
           <span id="count">${t('appName')}</span>
         </div>
       </footer>
-      <dialog id="menu" class="more-menu" aria-label="${t('more')}">
-        <button id="undo">${icon('undo')}<span class="menu-label">${t('undo')}</span><span class="menu-key">Ctrl+Z</span></button>
-        <button id="redo">${icon('redo')}<span class="menu-label">${t('redo')}</span><span class="menu-key">Ctrl+Y</span></button>
-        <button id="find">${icon('find')}<span class="menu-label">${t('find')}</span><span class="menu-key">Ctrl+F</span></button>
-        <button id="commands">${icon('command')}<span class="menu-label">${t('commandPalette')}</span><span class="menu-key">Ctrl+Shift+P</span></button><hr/>
-        <button id="history">${icon('history')}<span class="menu-label">${t('history')}</span></button>
-        <button id="trash">${icon('trash')}<span class="menu-label">${t('trash')}</span></button>
-        <button id="settings">${icon('settings')}<span class="menu-label">${t('settings')}</span></button><hr/>
-        <button id="delete" class="danger">${icon('trash')}<span class="menu-label">${t('deleteNote')}</span></button>
-        <button id="quit">${icon('exit')}<span class="menu-label">${t('quit')}</span></button>
+      <dialog role="menu" id="menu" class="more-menu" aria-label="${t('more')}">
+        <button role="menuitem" id="undo">${icon('undo')}<span class="menu-label">${t('undo')}</span><span class="menu-key">Ctrl+Z</span></button>
+        <button role="menuitem" id="redo">${icon('redo')}<span class="menu-label">${t('redo')}</span><span class="menu-key">Ctrl+Y</span></button>
+        <button role="menuitem" id="find">${icon('find')}<span class="menu-label">${t('find')}</span><span class="menu-key">Ctrl+F</span></button>
+        <button role="menuitem" id="commands">${icon('command')}<span class="menu-label">${t('commandPalette')}</span><span class="menu-key">Ctrl+Shift+P</span></button><hr/>
+        <button role="menuitem" id="history">${icon('history')}<span class="menu-label">${t('history')}</span></button>
+        <button role="menuitem" id="trash">${icon('trash')}<span class="menu-label">${t('trash')}</span></button>
+        <button role="menuitem" id="settings">${icon('settings')}<span class="menu-label">${t('settings')}</span></button><hr/>
+        <button role="menuitem" id="delete" class="danger">${icon('trash')}<span class="menu-label">${t('deleteNote')}</span></button>
+        <button role="menuitem" id="quit">${icon('exit')}<span class="menu-label">${t('quit')}</span></button>
       </dialog>
       <dialog id="panel" class="panel" aria-labelledby="panel-title"><header class="panel-header"><h1 id="panel-title"></h1>${button('panel-close', t('backToNote'), 'close')}</header><p id="panel-notice" class="notice" role="alert" hidden></p><div id="panel-body"></div></dialog>
       <input id="import-file-input" type="file" accept=".md,.txt,text/markdown,text/plain" multiple hidden/>
     </main>`;
+    const more = $('#more');
+    const menu = $<HTMLDialogElement>('#menu');
+    more.setAttribute('aria-controls', 'menu');
+    more.setAttribute('aria-haspopup', 'menu');
+    more.setAttribute('aria-expanded', 'false');
+    const observer = document.defaultView && new document.defaultView.MutationObserver(() => {
+      more.setAttribute('aria-expanded', String(menu.open));
+    });
+    observer?.observe(menu, { attributes: true, attributeFilter: ['open'] });
+    menu.addEventListener('keydown', event => {
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+      const items = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:enabled')];
+      if (!items.length) return;
+      event.preventDefault();
+      const index = items.indexOf(document.activeElement as HTMLButtonElement);
+      const delta = event.key === 'ArrowDown' ? 1 : -1;
+      const next = index < 0 ? (delta > 0 ? 0 : items.length - 1) : (index + delta + items.length) % items.length;
+      items[next].focus();
+    });
   }
 
   brandName() {
-    return this.i18n.getLocale() === 'en-US' ? 'Jotmori' : 'Jotmori · 随手记';
+    return this.i18n.t('brandName');
   }
 
   applyLocale(setting: LocaleSetting, pinned: boolean, starred: boolean) {
@@ -66,6 +87,9 @@ export class ChromeView {
     $('#panel-close').setAttribute('aria-label', t('backToNote')); $('#panel-close').title = t('backToNote');
     $<HTMLTextAreaElement>('#editor').setAttribute('aria-label', t('noteBody'));
     $<HTMLTextAreaElement>('#editor').placeholder = t('editorPlaceholder');
+    $('#menu').setAttribute('aria-label', t('more'));
+    $('#loading span').textContent = $('#boot-retry').hidden ? t('openingNote') : t('bootFailed');
+    this.applyFontSize(this.fontSize);
     $('#boot-retry').textContent = t('retry');
     $('#boot-quit').textContent = t('quit');
     const menuLabels: [string, MessageKey][] = [
@@ -89,6 +113,7 @@ export class ChromeView {
 
   applyFontSize(size: number) {
     const clamped = clampFontSize(size);
+    this.fontSize = clamped;
     applyEditorFontSize(document.documentElement, clamped);
     const indicator = $('#zoom-indicator');
     indicator.hidden = clamped === DEFAULT_FONT_SIZE;

@@ -16,7 +16,7 @@ import { checkpointOrSaveSelection, navigateToNote, type NoteActions } from './s
 import { bindShellShortcuts } from './shell/shortcuts';
 import { bindWindowDrag } from './shell/window-drag';
 import { ActiveNoteTransitionOwner, type SelectionTarget, type TransitionKind } from './transition';
-import type { Bootstrap, Bridge, DesktopInfo, LocaleSetting, Note, Settings, Version } from './types';
+import type { Bootstrap, Bridge, DesktopInfo, LocaleSetting, Note, Request, Settings, Version } from './types';
 import { $ } from './ui/dom';
 import { ModalHost } from './ui/modal-host';
 import './style.css';
@@ -75,8 +75,20 @@ export class App {
       onPendingLifecycle: action => void this.lifecycle(action),
     });
     const app = this;
+    const localizedData = <T>(request: Request) => {
+      const result = bridge.data<T>(request);
+      if (request.type !== 'vacuum') return result;
+      return result.catch(error => {
+        throw new Error(this.i18n.t('vacuumFailed', { error: error instanceof Error ? error.message : String(error) }));
+      });
+    };
     const actions: NoteActions = {
-      bridge, sessions: this.sessions, i18n: this.i18n,
+      bridge: new Proxy(bridge, {
+        get(target, key: keyof Bridge) {
+          return key === 'data' ? localizedData : target[key]?.bind(target);
+        },
+      }),
+      sessions: this.sessions, i18n: this.i18n,
       get current() { return app.current; },
       get composing() { return app.editor.composing; },
       get busy() { return app.busy; },
@@ -265,6 +277,15 @@ export class App {
   private applyLocale(setting: LocaleSetting) {
     this.chrome.applyLocale(setting, Boolean(this.settings?.pinned), Boolean(this.current?.note.starred));
     const locale = this.i18n.getLocale();
+    const t = this.i18n.t;
+    this.markdown.setLabels?.({
+      externalLinkTooltip: t('externalLinkTooltip'), markdownBody: t('markdownBody'),
+      copyCode: t('copyCode'), copiedCode: t('copiedCode'), copyFailed: t('copyFailed'),
+      editParagraph: t('editParagraph'), appendText: t('appendText'),
+    });
+    for (const line of document.querySelectorAll('.markdown-blank-line')) {
+      line.setAttribute('aria-label', t('editBlankLine'));
+    }
     this.findBar.setLocale(locale);
     this.commandPalette.setLocale(locale === 'en-US' ? 'en' : 'zh');
     this.renderStatus();
@@ -349,6 +370,7 @@ export class App {
   private activate(note: Note, target?: SelectionTarget) {
     if (this.lifetime.signal.aborted) return;
     this.current = this.sessions.getOrCreate(note, this.bridge.data, () => this.renderStatus(), note.id);
+    this.current.t = this.i18n.t;
     this.current.note.starred = note.starred;
     this.sessions.setActive(note.id);
     if (target) {

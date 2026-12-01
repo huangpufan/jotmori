@@ -111,7 +111,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function panelFixture() {
+function panelFixture(locale?: 'en-US' | 'zh-CN') {
   vi.stubGlobal('document', { createElement: element, createDocumentFragment: () => element('fragment') });
   const root = element('main');
   const requests: HistoryRequest[] = [];
@@ -130,7 +130,7 @@ function panelFixture() {
       default: return await commit.promise as T;
     }
   };
-  const panel = new HistoryPanelController(root as unknown as HTMLElement, { data, copyText, onRestored });
+  const panel = new HistoryPanelController(root as unknown as HTMLElement, { data, copyText, onRestored, locale });
   function click(label: string) {
     const target = root.querySelectorAll('button').find(b => b.textContent === label);
     expect(target?.disabled).toBe(false);
@@ -141,6 +141,19 @@ function panelFixture() {
 
 describe('history panel controller', () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it('shows the complete original and formats the version date in the requested language', async () => {
+    const f = panelFixture('en-US');
+    f.version.content = 'historical text\r\n'.repeat(4000);
+    await f.panel.open(f.base);
+    const row = f.root.querySelectorAll('button')[0];
+    expect(row.textContent).toContain(new Date(f.version.created_at).toLocaleString('en-US'));
+    row.onclick!();
+    await tick();
+    expect(f.root.text).toContain('Showing the original text');
+    expect(f.root.querySelectorAll('pre')[0].text).toBe(f.version.content);
+    expect(f.root.text).not.toMatch(/\p{Script=Han}/u);
+  });
 
   it('freezes the baseline, ignores stale snapshots and copies the complete raw text', async () => {
     const f = panelFixture();

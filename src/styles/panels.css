@@ -85,9 +85,26 @@ dialog.panel .note-row button kbd {
   font: 11px/1.5 Consolas, monospace;
   color: var(--muted);
 }
-dialog.panel .note-row[aria-selected="true"] { background: var(--tint); }
+.note-row.selected, .note-row[aria-selected="true"] {
+  background: var(--tint);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.trash-bar, .history-preview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-block: 6px;
+}
+.trash-bar .panel-caption { flex: 1 1 16ch; margin: 0; }
+.history-preview-bar .preview-label, .history-preview-bar .history-tabs { margin: 0; padding-block: 0; }
+.history-cta { display: block; margin: 8px auto; max-width: 100%; white-space: normal; }
+.notice > span { min-width: 0; max-width: 100%; }
+.notice button { max-width: 100%; white-space: normal; }
+#panel-notice { max-height: 50%; overflow-y: auto; flex: none; }
 
-.danger, .more-menu .danger .menu-label, .more-menu .danger svg {
+.secondary.danger, .more-menu .danger .menu-label, .more-menu .danger svg {
   color: var(--danger);
 }
 .primary.danger, .primary.danger:not(:disabled):hover {

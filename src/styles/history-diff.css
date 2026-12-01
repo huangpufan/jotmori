@@ -2,7 +2,8 @@
 .history-action-group { display: flex; flex-wrap: wrap; gap: 4px; }
 
 .diff-view {
-  min-height: 4em;
+  flex: 1;
+  min-height: 64px;
   overflow: auto;
   border: 1px solid var(--line);
   border-radius: 6px;
@@ -32,10 +33,16 @@
 }
 
 .diff-line.equal { color: var(--muted); }
-.diff-line .line-number {
-  flex: 0 0 3ch;
+.diff-number {
+  flex: 0 0 4ch;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
   text-align: end;
   user-select: none;
 }
+
+.diff-sign { flex: 0 0 1ch; font-weight: bold; }
+.diff-text { flex: 1; min-width: 0; }
+.diff-stats, .diff-fallback-note { margin: 0; padding: 6px 10px; color: var(--ink); }
+.diff-stats { border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.diff-view:has(.diff-fallback-note) { flex: none; min-height: 0; }
