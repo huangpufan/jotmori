@@ -2,7 +2,7 @@
 
 ## 选择检查
 
-在仓库根目录使用 Node、npm 和 Rust。首次运行先执行 `npm ci`。`npm run check` 执行前端构建、Vitest 和真实 SQLite 数据层测试。涉及连续编辑、保存或重开时运行 `npm run benchmark:markdown`，涉及富文档六维交互时运行 `npm run benchmark:feishu`。浏览器用例需要 Playwright Chromium。完整 CI 还单独运行模糊与规模测试。[命令清单](../package.json) · [CI](../.github/workflows/windows.yml)
+在仓库根目录使用 Node、npm 和 Rust。首次运行先执行 `npm ci`。`npm run check` 串行执行前端构建（`tsc --noEmit && vite build`）、产物体积门禁（`check:bundle`，JS ≤ 320 KB / 105 KB gz，CSS ≤ 35 KB / 10 KB gz）、漂移与 `INV-07` 解析差异上限门禁（`check:drift`，当前上限 ≤ 10、覆盖 18 份基准 spec）、Vitest（`vitest.config.ts` 限制 `maxForks: 4` 以避免高核机 OOM 与计时抖动）和真实 SQLite 数据层测试（含 `w3_chaos_fuzzer.rs`）。`npm run typecheck:tests` 对全部测试文件做 TypeScript 类型检查。涉及连续编辑、保存或重开时运行 `npm run benchmark:markdown`，涉及富文档六维交互时运行 `npm run benchmark:feishu`；仓库内公开截图默认受 `UPDATE_PUBLIC_SCREENSHOTS=1` 保护不被常规测试改写。浏览器用例需要 Playwright Chromium，可通过 `JOTMORI_TEST_DRIVER_BIN` 复用预编译 `test_driver`。WSL2 环境下可直接交叉编译并执行 Windows `src-tauri` 单元测试二进制（`cargo xwin test -p jotmori --lib --target x86_64-pc-windows-msvc --no-run --locked`，执行 `.exe` 时须重定向 `< /dev/null`）。完整 CI 同时运行 `benchmark:markdown`、`benchmark:feishu`、模糊与规模测试。[命令清单](../package.json) · [CI](../.github/workflows/windows.yml)
 
 浏览器通过测试桥读写 Rust/SQLite。Windows 快捷键、原生焦点和实体输入法按对应平台步骤验收。破坏性测试使用独立身份和数据目录，安装交付则核对日常桌面的实际程序。[Windows 复验步骤](../docs/windows-acceptance.md#复验步骤)
 
