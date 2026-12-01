@@ -1,6 +1,6 @@
 import type { Token, Tokens } from 'marked';
 import type { Mark } from './types';
-import DOMPurify from 'dompurify';
+import { sanitizedFragment } from './html';
 
 type Line = { start: number; text: string; leading?: string; trailing?: string };
 type MarkBlock = (wrapper: HTMLElement, token: Token, mark: Mark) => void;
@@ -128,7 +128,7 @@ export function containerOffsets(raw: string, body: string, prefix: (line: strin
 // Consume raw siblings too. A later Markdown paragraph/heading can have the
 // same tag name as an earlier raw HTML child in this container.
 export function consumeRawBlock(children: HTMLElement[], html: string) {
-  const fragment = DOMPurify.sanitize(html, { FORBID_TAGS: ['style'], RETURN_DOM_FRAGMENT: true });
+  const fragment = sanitizedFragment(html);
   for (const root of fragment.children) {
     const i = children.findIndex(el => el.tagName === root.tagName ||
       (el.tagName === 'SPAN' && el.firstElementChild?.tagName === root.tagName));

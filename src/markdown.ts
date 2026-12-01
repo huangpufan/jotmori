@@ -1,3 +1,4 @@
+import { safeMarkedLexer } from './editor/safe-marked';
 import { marked, type Token, type Tokens, type Links } from 'marked';
 import { deletionRange, inlineRuns, sourceBoundary, sourceMap, visibleBoundary } from './editor/offsets';
 import { blankLine, blockSelectors, consumeRawBlock, containerOffsets, markChildBlock, markInlineLines, markQuote } from './editor/quote';
@@ -425,7 +426,8 @@ export class MarkdownEditor {
     this.appendBreak = false; this.emptyFence = false; this.afterPaste = false;
     this.prefix = ''; this.suffix = ''; this.sourceText = text; this.selection = selection; this.changeMode('reading');
     for (const property of ['font-size', 'font-weight', 'line-height', 'font-family', 'min-height']) this.input.style.removeProperty(property);
-    if (text && isMarkdown(text)) this.render();
+    const tokens = text ? safeMarkedLexer(text) : null;
+    if (text && isMarkdown(text, tokens)) this.render(tokens);
     else {
       this.showSource(text, selection);
       if (this.find.query) this.find.refresh();
@@ -846,21 +848,24 @@ export class MarkdownEditor {
       const quote = block.querySelector<HTMLElement>('blockquote');
       if (quote) markQuote(quote, token as Tokens.Blockquote, mark, markChild);
     } else if (type === 'table') {
+      const domRows = block.querySelectorAll('tr');
       const rows = raw.split('\n'); let rowOffset = 0; let domRow = 0;
       for (let i = 0; i < rows.length; i++) {
         const line = rows[i];
         if (i === 1) { rowOffset += line.length + 1; continue; }
-        const cells = block.querySelectorAll('tr')[domRow++]?.querySelectorAll<HTMLElement>('th,td');
+        const cells = domRows[domRow++]?.querySelectorAll<HTMLElement>('th,td');
         if (cells) {
           // Keep empty columns in the index and only split on unescaped pipes.
           const pieces = [...line.matchAll(/((?:\\.|[^|\\]|\\$)*)(?:\||$)/g)].filter(m => m[0].length);
           if (line.trimStart().startsWith('|')) pieces.shift();
           pieces.slice(0, cells.length).forEach((piece, index) => {
             const cell = piece[1];
-            const from = rowOffset + piece.index! + cell.length - cell.trimStart().length;
+            const content = cell.trim();
+            const padding = content ? cell.length - cell.trimStart().length : Math.ceil(cell.length / 2);
+            const from = rowOffset + piece.index! + padding;
             const leaf = document.createElement('span'); leaf.className = 'table-cell-content';
             leaf.append(...cells[index].childNodes); cells[index].append(leaf);
-            mark(leaf, from, from + cell.trim().length);
+            mark(leaf, from, from + content.length);
           });
         }
         rowOffset += line.length + 1;
@@ -1205,7 +1210,7 @@ export class MarkdownEditor {
       i = last;
     }
   }
-  render() {
+  render(tokens = safeMarkedLexer(this.text)) {
     const scrollTop = this.preview.scrollTop;
     const wasFocused = document.activeElement === this.input;
     const text = this.text;
@@ -1216,19 +1221,27 @@ export class MarkdownEditor {
     this.changeMode('reading'); this.input.hidden = true; this.input.value = text;
     this.preview.replaceChildren(this.input);
     this.ranges = new WeakMap();
-    const map = text.includes('\r') ? sourceMap(text) : undefined;
+    const map = tokens && text.includes('\r') ? sourceMap(text) : undefined;
     const normalized = map?.value ?? text;
     const original = (at: number) => map?.offsets[at] ?? at;
     let normalizedStart = 0;
     this.renderedLength = text.length;
-    const tokens = marked.lexer(text);
-    this.links = tokens.links;
+    this.links = tokens?.links ?? {};
+    if (!tokens) {
+      const block = document.createElement('div');
+      block.className = 'markdown-block';
+      const literal = document.createElement('pre');
+      literal.textContent = text;
+      this.mark(literal, 0, text.length, text);
+      block.append(literal);
+      this.preview.append(block);
+    }
     const mark: Mark = (el, from, to) => {
       const start = original(from), end = original(to);
       this.mark(el, start, end, text.slice(start, end));
     };
     const contexts: RenderBlock[] | undefined = /<(?:table|title|textarea)(?=[\s>])/i.test(normalized) ? [] : undefined;
-    for (const token of tokens) {
+    for (const token of tokens ?? []) {
       const tokenStart = normalized.indexOf(token.raw, normalizedStart);
       const start = tokenStart < 0 ? normalizedStart : tokenStart;
       normalizedStart = start + token.raw.length;
@@ -1237,7 +1250,7 @@ export class MarkdownEditor {
       const block = document.createElement('div');
       block.className = 'markdown-block'; block.dataset.start = String(original(start));
       block.tabIndex = 0; block.setAttribute('aria-label', '编辑此段');
-      const html = marked.parser(Object.assign([token], { links: tokens.links }));
+      const html = marked.parser(Object.assign([token], { links: this.links }));
       sanitizedHTML(block, html);
       if (token.type === 'space') {
         const lines = token.raw.split('\n');
@@ -1258,7 +1271,7 @@ export class MarkdownEditor {
     }
     if (contexts) this.renderHTMLContexts(contexts);
     // Marked absorbs a single terminating newline into the previous token.
-    if (normalized.endsWith('\n') && tokens.at(-1)?.type !== 'space') {
+    if (normalized.endsWith('\n') && tokens && tokens.at(-1)?.type !== 'space') {
       const trailingLine = document.createElement('div');
       trailingLine.className = 'markdown-block';
       trailingLine.append(blankLine('', normalized.length, mark));

@@ -1,5 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
+import { buildPathologicalInput, pathological } from './fixtures/markdown-bench/pathological';
+
 const paragraphs = Array.from({ length: 70 }, (_, i) => `第 ${i} 段，保留原文。`);
 const target = '开头 **加粗文字** [链接](https://example.org) 后半段落点';
 const source = [...paragraphs.slice(0, 52), target, ...paragraphs.slice(52)].join('\n\n');
@@ -182,7 +184,7 @@ test('empty middle table cells keep the later cell mapped to its own source', as
   await page.keyboard.insertText('中间');
   await clickBefore(page, page.locator('td').nth(2), '侧');
   await page.keyboard.insertText('尾');
-  await saved(page, raw.replace('|  | 右侧', '|  中间| 右尾侧'));
+  await saved(page, raw.replace('|  | 右侧', '| 中间 | 右尾侧'));
 });
 
 for (const entry of [
@@ -227,4 +229,25 @@ test('a final Enter remains visible on reload and keyboard editing resumes on th
   await page.keyboard.press('Enter');
   await page.keyboard.insertText('下一行');
   await saved(page,raw+'\n下一行');
+});
+
+test('pastes a deeply nested list, edits its literal preview and reopens the saved note', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const spec = pathological.classes.find(c => c.kind === 'stepped-list')!;
+  const text = buildPathologicalInput(spec, spec.large_n);
+  const input = await open(page, 'prior');
+  await page.locator('.markdown-leaf').first().click();
+  await input.press('Control+a');
+  await page.evaluate(md => navigator.clipboard.writeText(md), text);
+  await input.press('Control+v');
+  await input.press('Escape');
+  const literal = page.locator('pre.markdown-leaf');
+  await expect(literal).toHaveCount(1);
+  expect(await literal.textContent()).toBe(text);
+  await literal.click({ position: { x: 4, y: 4 } });
+  await input.press('Control+Home');
+  await page.keyboard.insertText('!');
+  await saved(page, '!' + text);
+  await page.reload();
+  expect(await literal.textContent()).toBe('!' + text);
 });

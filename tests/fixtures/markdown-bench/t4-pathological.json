@@ -1,0 +1,25 @@
+{
+  "license": "MIT",
+  "description": "Defensive linear-complexity scaling and parser resilience classes covering CommonMark and GFM constructs.",
+  "control": "field-notes",
+  "small": 8,
+  "large": 64,
+  "classes": [
+    { "id": "nested-emphasis", "title": "Repeated asterisk emphasis openers", "small_n": 250, "large_n": 2000, "kind": "repeat", "unit": "*a ", "suffix": "end" },
+    { "id": "alternating-emphasis", "title": "Alternating asterisk and underscore openers", "small_n": 250, "large_n": 2000, "kind": "repeat", "unit": "*_a ", "suffix": "end" },
+    { "id": "unclosed-brackets", "title": "Unclosed link bracket run", "small_n": 250, "large_n": 2000, "kind": "repeat", "unit": "[", "suffix": "label" },
+    { "id": "nested-bracket-parens", "title": "Repeated bracket-paren fragments", "small_n": 250, "large_n": 2000, "kind": "repeat", "unit": "[a](", "suffix": "u" },
+    { "id": "deep-blockquotes", "title": "Deeply nested blockquotes", "small_n": 100, "large_n": 800, "kind": "repeat", "unit": "> ", "suffix": "leaf" },
+    { "id": "deep-unordered-lists", "title": "Deeply nested bullet list items", "small_n": 60, "large_n": 400, "kind": "stepped-list" },
+    { "id": "backtick-runs", "title": "Ascending unmatched backtick runs", "small_n": 80, "large_n": 400, "kind": "backtick-ladder" },
+    { "id": "link-ref-flood", "title": "Many reference definitions with unresolved uses", "small_n": 200, "large_n": 1600, "kind": "link-refs" },
+    { "id": "pipe-table-rows", "title": "Large GFM pipe table row flood", "small_n": 200, "large_n": 1600, "kind": "pipe-table" },
+    { "id": "unclosed-html-comment", "title": "Repeated unclosed HTML comments", "small_n": 250, "large_n": 2000, "kind": "repeat", "unit": "<!-- ", "suffix": "text" },
+    { "id": "unclosed-html-tag", "title": "Repeated unclosed raw HTML start tags", "small_n": 250, "large_n": 2000, "kind": "repeat", "unit": "<a ", "suffix": "text" },
+    { "id": "tilde-strikethrough", "title": "Repeated unmatched GFM tilde runs", "small_n": 250, "large_n": 2000, "kind": "repeat", "unit": "~~a ", "suffix": "end" },
+    { "id": "autolink-parens", "title": "GFM autolink trailing balanced punctuation", "small_n": 250, "large_n": 2000, "kind": "autolink-parens" },
+    { "id": "setext-underline", "title": "Long Setext heading underline", "small_n": 500, "large_n": 4000, "kind": "setext-underline" },
+    { "id": "backslash-escapes", "title": "Repeated backslash escapes", "small_n": 500, "large_n": 4000, "kind": "repeat", "unit": "\\*", "suffix": "" },
+    { "id": "entity-flood", "title": "Repeated HTML character entities", "small_n": 500, "large_n": 4000, "kind": "repeat", "unit": "&amp;", "suffix": "" }
+  ]
+}

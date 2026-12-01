@@ -1,8 +1,23 @@
-import { marked } from 'marked';
+import { safeMarkedLexer } from './safe-marked';
 import DOMPurify from 'dompurify';
 
+export function sanitizedFragment(html: string) {
+  const fragment = DOMPurify.sanitize(html, {
+    RETURN_DOM_FRAGMENT: true,
+    FORBID_TAGS: ['style', 'textarea', 'form', 'iframe', 'object', 'embed', 'base', 'meta',
+      'applet', 'script', 'title', 'xmp', 'noembed', 'noframes', 'plaintext'],
+  });
+  for (const input of fragment.querySelectorAll('input')) {
+    if (input.type !== 'checkbox' || !input.disabled) input.remove();
+  }
+  // Unwrapping a forbidden element can leave adjacent text nodes. Restore
+  // the text boundaries of a browser-parsed HTML fragment.
+  fragment.normalize();
+  return fragment;
+}
+
 export function sanitizedHTML(block: HTMLElement, html: string) {
-  block.innerHTML = DOMPurify.sanitize(html, { FORBID_TAGS: ['style'] });
+  block.replaceChildren(sanitizedFragment(html));
   for (const el of block.querySelectorAll<HTMLElement>('[data-edit-start],[data-edit-end],[data-source]')) {
     delete el.dataset.editStart; delete el.dataset.editEnd; delete el.dataset.source;
   }
@@ -24,7 +39,9 @@ export function openHTMLContext(html: string) {
   }
 }
 
-export function isMarkdown(text: string) { return marked.lexer(text).some(t => !['paragraph', 'space', 'text'].includes(t.type)) || /[*_`\[~]/.test(text); }
+export function isMarkdown(text: string, tokens = safeMarkedLexer(text)) {
+  return !tokens || tokens.some(t => !['paragraph', 'space', 'text'].includes(t.type)) || /[*_`\[~]/.test(text);
+}
 
 export function clipboardText(data: Pick<DataTransfer, 'types' | 'files' | 'getData'> | null) {
   if (!data) return;

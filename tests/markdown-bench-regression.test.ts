@@ -1,0 +1,120 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from 'vitest';
+import { marked } from 'marked';
+import markedPackage from 'marked/package.json';
+import { MarkdownEditor } from '../src/markdown';
+import { sanitizedHTML } from '../src/editor/html';
+import { safeMarkedLexer } from '../src/editor/safe-marked';
+import { buildPathologicalInput, pathological } from './fixtures/markdown-bench/pathological';
+import security from './fixtures/markdown-bench/t4-security-xss.json';
+import { markedParserDifferenceHTML } from './markdown-parser-differences';
+import { corpus } from './markdown-spec-corpus';
+import { semanticHTML } from './markdown-spec-dom';
+
+const forbidden = 'style,textarea,form,iframe,object,embed,base,meta,applet,script,title,xmp,noembed,noframes,plaintext';
+function readingBlock(markdown: string) {
+  const block = document.createElement('div');
+  sanitizedHTML(block, marked.parse(markdown, { async: false }));
+  expect(block.querySelector(forbidden)).toBeNull();
+  for (const el of block.querySelectorAll('*')) {
+    if (el.localName === 'input') expect(el.matches('input[type="checkbox" i][disabled]')).toBe(true);
+    for (const { name, value } of el.attributes) {
+      expect(name).not.toMatch(/^on/i);
+      if (/^(?:href|xlink:href|src|action|formaction|poster|data|cite|background)$/i.test(name)) {
+        expect(value.replace(/[\u0000-\u0020]/g, '')).not.toMatch(/^(?:javascript:|vbscript:|data:(?:text\/html|image\/svg\+xml))/i);
+      }
+    }
+  }
+  return block;
+}
+
+it.each(security.vectors)('removes unsafe DOM in $id', ({ markdown }) => { readingBlock(markdown); });
+const controls: Record<string, [string, string][]> = {
+  link: [['a[href="https://example.org/guide"]', 'field guide']],
+  emphasis: [['strong', 'pressure'], ['em', 'altitude']],
+  code: [['pre > code', '<script>alert(1)</script>']],
+  table: [['th:first-child', 'Sensor'], ['th:nth-child(2)', 'Unit'], ['td:first-child', 'Range'], ['td:nth-child(2)', 'metres']],
+  task: [['li', 'Calibrate compass'], ['li input[type="checkbox"][checked][disabled]', '']],
+  quote: [['blockquote', 'Check the bearing before departure.']],
+};
+it.each(security.controls)('retains $id content and structure', ({ id, markdown }) => {
+  const block = readingBlock(markdown);
+  for (const [selector, expected] of controls[id]) expect(block.querySelector(selector)?.textContent?.trim()).toBe(expected);
+});
+it('filters standalone form controls and preserves both GFM checkbox states', () => {
+  const block = readingBlock('<input type="text"><input type="submit"><input><input type="checkbox">\n\n- [ ] open\n- [x] done');
+  expect([...block.querySelectorAll('input')].map(box => [box.disabled, box.checked])).toEqual([[true, false], [true, true]]);
+});
+it('keeps the complete T4 population', () => {
+  expect([security.vectors, security.controls, pathological.classes].map(rows => new Set(rows.map(row => row.id)).size)).toEqual([28, 6, 16]);
+});
+
+it.each(pathological.classes)('bounds parser and renderer time for $id', spec => {
+  for (const n of [spec.small_n, spec.large_n]) {
+    const source = buildPathologicalInput(spec, n);
+    const start = performance.now();
+    const tokens = safeMarkedLexer(source);
+    const output = tokens ? marked.parser(tokens) : source;
+    expect(performance.now() - start).toBeLessThan(500);
+    expect(output.length).toBeGreaterThan(0);
+  }
+});
+
+function open(source: string) {
+  // jsdom has no layout. The Chromium suite exercises pointer geometry.
+  vi.stubGlobal('ResizeObserver', class { observe() {} });
+  vi.stubGlobal('CSS', { supports: () => true });
+  const input = document.createElement('textarea');
+  const host = document.createElement('section');
+  host.append(input);
+  document.body.append(host);
+  const editor = new MarkdownEditor(input);
+  editor.set(source, { start: 0, end: 0, direction: 'none' });
+  return { host, editor, input };
+}
+afterEach(() => { document.body.replaceChildren(); vi.unstubAllGlobals(); });
+
+it('preserves cell padding, frontmatter, escaped pipes and mixed line endings on a local edit', () => {
+  const source = '---\r\ntitle: Fruit\r\n---\n\n| Item | Qty |\r\n| --- | --- |\r\n| Pear \\| Apple |  |\r\n\nAfter.\n';
+  const { host, editor, input } = open(source);
+  host.querySelector<HTMLElement>('td:nth-child(2) .table-cell-content')!.click();
+  expect(editor.currentMode).toBe('local');
+  expect(input.value).toBe('');
+  input.setRangeText('7', 0, 0, 'end');
+  input.dispatchEvent(new InputEvent('input', { bubbles: true, data: '7', inputType: 'insertText' }));
+  editor.render();
+  expect(editor.text).toBe(source.replace('|  |', '| 7 |'));
+  expect(host.querySelector('td:nth-child(2)')?.textContent).toBe('7');
+});
+
+it('keeps extreme nesting editable with its literal source and original newline spelling', () => {
+  const source = buildPathologicalInput(pathological.classes.find(c => c.kind === 'stepped-list')!, 64).replaceAll('\n', '\r\n') + '<b>literal</b>';
+  const { editor, host, input } = open(source);
+  const leaf = host.querySelector<HTMLElement>('pre.markdown-leaf')!;
+  expect(leaf.textContent).toBe(source);
+  expect(leaf.querySelector('b')).toBeNull();
+  leaf.click();
+  input.setRangeText('!', input.value.length, input.value.length, 'end');
+  input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+  expect(editor.text).toBe(source + '!');
+});
+
+it('preserves fenced literals and ordinary balanced inline formatting', () => {
+  for (const source of ['```md\n' + '*_a '.repeat(2000) + '\n```', '**word** '.repeat(300)]) {
+    expect(safeMarkedLexer(source)).toEqual(marked.lexer(source));
+  }
+});
+
+it('retires fixed parser exceptions and requires official HTML everywhere else', () => {
+  const [major, minor] = markedPackage.version.split('.').map(Number);
+  expect(major > 18 || major === 18 && minor >= 4).toBe(true);
+  expect(Object.keys(markedParserDifferenceHTML).length).toBeLessThanOrEqual(33);
+  const differences: Record<string, string> = {};
+  for (const row of corpus) {
+    const tokens = safeMarkedLexer(row.markdown);
+    expect(tokens, row.suite + ' #' + row.id).not.toBeNull();
+    const actual = semanticHTML(marked.parser(tokens!));
+    if (actual !== semanticHTML(row.html)) differences[row.suite + ' #' + row.id] = actual;
+  }
+  expect(differences).toEqual(markedParserDifferenceHTML);
+});

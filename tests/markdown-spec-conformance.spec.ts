@@ -1,6 +1,8 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import { writeFile } from 'node:fs/promises';
 import { corpus, crlfCases, securityCases, suites, type Category, type Example, type Result } from './markdown-spec-corpus';
+import { markedParserDifferenceHTML } from './markdown-parser-differences';
+import { buildPathologicalInput, pathological } from './fixtures/markdown-bench/pathological';
 import type { HTMLContract } from './markdown-harness';
 
 test.use({ screenshot: 'off', trace: 'off' });
@@ -10,45 +12,6 @@ test.beforeEach(async ({ page }) => {
   const box = await page.locator('.writing').boundingBox();
   expect([box?.width, box?.height]).toEqual([440, 560]);
 });
-
-// Chromium semantic HTML from Marked 18.2.0. Each case may also match the official HTML.
-const markedParserDifferenceHTML: Record<string, string> = {
-  'CommonMark #32': '<p><a href="/föö" title="föö">foo</a></p>',
-  'CommonMark #33': '<p><a href="/föö" title="föö">foo</a></p>',
-  'CommonMark #49': '<p>Foo\n    ***</p>',
-  'CommonMark #56': '<p> <em>-</em></p>',
-  'CommonMark #70': '<p>foo\n    # bar</p>',
-  'CommonMark #87': '<p>Foo\n    ---</p>',
-  'CommonMark #93': '<blockquote><p>foo\nbar\n    ===</p></blockquote>',
-  'CommonMark #113': '<p>Foo\n    bar</p>',
-  'CommonMark #148': '<table><tbody><tr><td><pre>**Hello**,<p><em>world</em>.\n</p></pre><p></p></td></tr></tbody></table>',
-  'CommonMark #174': '<blockquote><div>\nfoo</div></blockquote><p>bar</p>',
-  'CommonMark #175': '<ul><li><div></div></li><li>foo</li></ul>',
-  'CommonMark #191': '<pre><code>&lt;td&gt;\n  Hi\n&lt;/td&gt;\n</code></pre><table>  <tbody><tr>\n  </tr></tbody></table>',
-  'CommonMark #222': '<p>  aaa\n bbb</p>',
-  'CommonMark #223': '<p>aaa\n             bbb\n                                       ccc</p>',
-  'CommonMark #224': '<p>   aaa\nbbb</p>',
-  'CommonMark #226': '<p>aaa<br>bbb     </p>',
-  'CommonMark #241': '<blockquote><p>foo\n </p></blockquote>',
-  'CommonMark #252': '<blockquote><pre><code>code\n</code></pre></blockquote><blockquote><p>   not code</p></blockquote>',
-  'CommonMark #255': '<ul><li>one</li></ul><p> two</p>',
-  'CommonMark #275': '<p>   foo</p><p>bar</p>',
-  'CommonMark #276': '<ul><li>foo</li></ul><p>  bar</p>',
-  'CommonMark #280': '<ul><li></li></ul><p>  foo</p>',
-  'CommonMark #318': '<ul><li>a</li><li><pre><code>b\n\n</code></pre></li><li>c</li></ul>',
-  'CommonMark #503': '<p><a href="foo%20bä">link</a></p>',
-  'CommonMark #552': '<p>[\n ]</p><p>[\n ]: /uri</p>',
-  'CommonMark #556': '<p><a href="/url" title="title">foo</a> \n[]</p>',
-  'CommonMark #587': '<p><img alt="foo" src="/url" title="title"> \n[]</p>',
-  'CommonMark #602': '<p>&lt;<a href="https://foo.bar/baz">https://foo.bar/baz</a> bim&gt;</p>',
-  'CommonMark #608': '<p>&lt; <a href="https://foo.bar">https://foo.bar</a> &gt;</p>',
-  'CommonMark #611': '<p><a href="https://example.com">https://example.com</a></p>',
-  'CommonMark #612': '<p><a href="mailto:foo@bar.example.com">foo@bar.example.com</a></p>',
-  'CommonMark #645': '<p>foo  </p>',
-  'CommonMark #649': '<p>foo \n baz</p>',
-  'GFM #657': '<p><strong> <title> &lt;style&gt; &lt;em&gt;&lt;/p&gt;\n&lt;blockquote&gt;\n  &lt;xmp&gt; is disallowed.  &lt;XMP&gt; is also disallowed.\n&lt;/blockquote&gt;</title></strong></p>',
-};
-expect(Object.keys(markedParserDifferenceHTML).length).toBeLessThanOrEqual(34);
 
 // Per-token wrappers close raw HTML at block boundaries to keep subsequent
 // Markdown locally editable. Pin the complete semantic DOM for each exception.
@@ -122,4 +85,24 @@ test.describe('XSS and DOMPurify', () => {
   test('HTML, links and inert sanitizer controls', async ({ page }, info) => {
     await measure(page, info, securityCases, ['sanitization']);
   });
+});
+
+test('opens both sizes of every T4 stress note within budget and preserves its source', async ({ page }, info) => {
+  const samples = [];
+  for (const spec of pathological.classes) {
+    for (const size of ['small_n', 'large_n'] as const) {
+      const source = buildPathologicalInput(spec, spec[size]);
+      const result = await page.evaluate(md => {
+        const start = performance.now();
+        const { text, mode } = window.__mdHarness.initialMode(md);
+        return { ms: performance.now() - start, preserved: text === md, mode };
+      }, source);
+      samples.push({ id: spec.id, n: spec[size], size, ...result });
+    }
+  }
+  const path = info.outputPath('t4-editor-open.json');
+  await writeFile(path, JSON.stringify(samples, null, 2));
+  await info.attach('T4 editor open times', { path, contentType: 'application/json' });
+  expect(samples).toHaveLength(32);
+  expect(samples.filter(row => !row.preserved || row.ms >= 500)).toEqual([]);
 });

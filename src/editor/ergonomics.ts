@@ -1,4 +1,5 @@
-import { marked, type Token } from 'marked';
+import type { Token } from 'marked';
+import { safeMarkedLexer } from './safe-marked';
 import type { EditorState, Selection } from '../history';
 import { isSafeExternalUrl } from './links';
 
@@ -43,7 +44,8 @@ function touchesFence(text: string, start: number, end: number) {
     }
     return false;
   }
-  return visit(marked.lexer(source), source, 0);
+  const tokens = safeMarkedLexer(source);
+  return !tokens || visit(tokens, source, 0);
 }
 
 function splice(text: string, from: number, to: number, inserted: string, inputType: string,
@@ -187,8 +189,8 @@ export function indentList(text: string, selection: Selection, dedent = false): 
 export function blockPaste(text: string, selection: Selection, clipboard: string): string | null {
   if (!/[\r\n]/.test(clipboard)) return null;
   const pasted = clipboard.replace(/\r\n?/g, '\n');
-  const blocks = marked.lexer(pasted).filter(t => t.type !== 'space');
-  if (!blocks.some(t => !['paragraph', 'text'].includes(t.type)) ||
+  const blocks = safeMarkedLexer(pasted)?.filter(t => t.type !== 'space');
+  if (!blocks || !blocks.some(t => !['paragraph', 'text'].includes(t.type)) ||
       (blocks.length === 1 && !(blocks[0].type === 'list' && blocks[0].items.length > 1)) ||
       touchesFence(text, selection.start, selection.end)) return null;
   const before = text.slice(0, selection.start), after = text.slice(selection.end);

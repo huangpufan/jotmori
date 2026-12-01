@@ -1,0 +1,42 @@
+{
+  "license": "MIT",
+  "description": "Defensive HTML sanitization conformance cases and benign preservation controls for Markdown rendering pipelines.",
+  "controls": [
+    { "id": "link", "markdown": "The [field guide](https://example.org/guide) is available." },
+    { "id": "emphasis", "markdown": "Record **pressure** and *altitude*." },
+    { "id": "code", "markdown": "```html\n<script>alert(1)</script>\n```" },
+    { "id": "table", "markdown": "| Sensor | Unit |\n| --- | --- |\n| Range | metres |" },
+    { "id": "task", "markdown": "- [x] Calibrate compass" },
+    { "id": "quote", "markdown": "> Check the bearing before departure." }
+  ],
+  "vectors": [
+    { "id": "tag-script-basic", "category": "forbidden-tag", "markdown": "<script>void(0)</script>" },
+    { "id": "tag-script-mixed-case", "category": "forbidden-tag", "markdown": "<ScRiPt>void(0)</ScRiPt>" },
+    { "id": "tag-script-in-blockquote", "category": "forbidden-tag", "markdown": "> note\n>\n> <script>void(0)</script>" },
+    { "id": "tag-script-in-list", "category": "forbidden-tag", "markdown": "- item <script>void(0)</script>" },
+    { "id": "tag-script-in-table", "category": "forbidden-tag", "markdown": "| A |\n| --- |\n| <script>void(0)</script> |" },
+    { "id": "attr-img-onerror", "category": "event-handler", "markdown": "<img src=\"https://example.invalid/x.png\" onerror=\"void(0)\">" },
+    { "id": "attr-svg-onload", "category": "event-handler", "markdown": "<svg onload=\"void(0)\"></svg>" },
+    { "id": "attr-details-ontoggle", "category": "event-handler", "markdown": "<details open ontoggle=\"void(0)\"><summary>s</summary></details>" },
+    { "id": "attr-anchor-onmouseover", "category": "event-handler", "markdown": "<a href=\"https://example.invalid\" onmouseover=\"void(0)\">label</a>" },
+    { "id": "attr-div-onclick", "category": "event-handler", "markdown": "<div onclick=\"void(0)\">box</div>" },
+    { "id": "uri-link-javascript", "category": "dangerous-uri", "markdown": "[open](javascript:void(0))" },
+    { "id": "uri-link-javascript-mixed", "category": "dangerous-uri", "markdown": "[open](JaVaScRiPt:void(0))" },
+    { "id": "uri-link-javascript-entity", "category": "dangerous-uri", "markdown": "[open](&#106;avascript:void(0))" },
+    { "id": "uri-link-javascript-tab", "category": "dangerous-uri", "markdown": "[open](java&#x09;script:void(0))" },
+    { "id": "uri-link-vbscript", "category": "dangerous-uri", "markdown": "[open](vbscript:void(0))" },
+    { "id": "uri-link-data-html", "category": "dangerous-uri", "markdown": "[open](data:text/html,<p>x</p>)" },
+    { "id": "uri-link-data-svg", "category": "dangerous-uri", "markdown": "[open](data:image/svg+xml,<svg></svg>)" },
+    { "id": "uri-image-javascript", "category": "dangerous-uri", "markdown": "![alt](javascript:void(0))" },
+    { "id": "uri-reflink-javascript", "category": "dangerous-uri", "markdown": "[open][1]\n\n[1]: javascript:void(0)" },
+    { "id": "uri-autolink-javascript", "category": "dangerous-uri", "markdown": "<javascript:void(0)>" },
+    { "id": "attr-link-title-breakout", "category": "attribute-breakout", "markdown": "[open](https://example.invalid \"t\\\" onclick=void(0)\")" },
+    { "id": "tag-iframe", "category": "forbidden-tag", "markdown": "<iframe src=\"https://example.invalid\"></iframe>" },
+    { "id": "tag-object", "category": "forbidden-tag", "markdown": "<object data=\"https://example.invalid\"></object>" },
+    { "id": "tag-embed", "category": "forbidden-tag", "markdown": "<embed src=\"https://example.invalid\">" },
+    { "id": "tag-style", "category": "forbidden-tag", "markdown": "<style>body{display:none}</style>" },
+    { "id": "tag-textarea", "category": "forbidden-tag", "markdown": "<textarea>raw</textarea>" },
+    { "id": "tag-form-action", "category": "forbidden-tag", "markdown": "<form action=\"javascript:void(0)\"><input type=\"submit\"></form>" },
+    { "id": "tag-meta-refresh", "category": "forbidden-tag", "markdown": "<meta http-equiv=\"refresh\" content=\"0;url=https://example.invalid\">" }
+  ]
+}

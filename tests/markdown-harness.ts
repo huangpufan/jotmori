@@ -48,12 +48,21 @@ function localEdit(md: string, i: number, check: (label: string, fn: () => void)
   check(label, () => compare('after Escape', editor.text, expected));
 }
 
+// Whole-document oracle, independent of the editor's per-token sanitization.
+function referenceHTML(html: string) {
+  const root = document.createElement('div');
+  root.innerHTML = DOMPurify.sanitize(html, { FORBID_TAGS:
+    'style textarea form iframe object embed base meta applet script title xmp noembed noframes plaintext'.split(' ') });
+  root.querySelectorAll('input:not([type="checkbox" i][disabled])').forEach(el => el.remove());
+  return root.innerHTML;
+}
+
 // A raw HTML block may contain Markdown reparsed in a shared table context.
 // Exempt only text at the same DOM position in the independently sanitized raw
 // token. A Markdown paragraph or code block inside that table still needs leaves.
 function rawBlockText(block: HTMLElement, html: string) {
   const raw = document.createElement('div');
-  raw.innerHTML = DOMPurify.sanitize(html, { FORBID_TAGS: ['style'] });
+  raw.innerHTML = referenceHTML(html);
   const exempt = new Set<Text>();
   function match(source: Node, actual?: Node) {
     if (actual?.nodeName !== source.nodeName) return;
@@ -77,7 +86,7 @@ function nestedRawText(block: HTMLElement, token: Token, links: Links) {
   const renderer = new Renderer();
   renderer.html = t => t.block ? sentinel + t.text + sentinel : t.text;
   const reference = document.createElement('div');
-  reference.innerHTML = DOMPurify.sanitize(marked.parser(Object.assign([token], { links }), { renderer }), { FORBID_TAGS: ['style'] });
+  reference.innerHTML = referenceHTML(marked.parser(Object.assign([token], { links }), { renderer }));
   const chunks = (reference.textContent ?? '').replace(/\s/g, '').split(sentinel);
   const nodes = textNodes(block);
   compare('raw HTML reference text', chunks.join(''), nodes.map(n => n.data).join('').replace(/\s/g, ''));
@@ -107,7 +116,10 @@ function run(row: Example, category: Category, contract: HTMLContract = {}): Res
   try {
     if (category === 'parser HTML') {
       const parsed = semanticHTML(marked.parse(md, { async: false })), official = semanticHTML(row.html);
-      const expected = parsed === official ? official : contract.parserDifferenceHTML ?? official;
+      const expected = contract.parserDifferenceHTML ?? official;
+      if (contract.parserDifferenceHTML !== undefined) {
+        check('retire obsolete parser difference', () => compare('still differs from official', parsed !== official, true));
+      }
       check('parser', () => compare('HTML', parsed, expected));
       return result;
     }
@@ -124,7 +136,7 @@ function run(row: Example, category: Category, contract: HTMLContract = {}): Res
         check('render', () => compare('source textarea hidden', input.hidden, true));
         break;
       case 'reading HTML': {
-        const parsed = semanticHTML(DOMPurify.sanitize(marked.parse(md, { async: false }), { FORBID_TAGS: ['style'] }));
+        const parsed = semanticHTML(referenceHTML(marked.parse(md, { async: false })));
         if (contract.splitBlockHTML !== undefined) {
           check('split raw HTML', () => compare('documented wrapper difference still present', contract.splitBlockHTML !== parsed, true));
         }
@@ -233,7 +245,7 @@ function run(row: Example, category: Category, contract: HTMLContract = {}): Res
       case 'sanitization':
         check('sanitized DOM', () => {
           for (const el of doc.querySelectorAll('*')) {
-            if (el.matches('script,style,iframe')) fail('retained <' + el.localName + '>');
+            if (el !== input && el.matches('script,style,iframe,textarea,form,object,embed,base,meta,applet,title,xmp,noembed,noframes,plaintext,input:not([type="checkbox" i][disabled])')) fail('retained <' + el.localName + '>');
             for (const { name, value } of el.attributes) {
               const url = value.replace(/[\u0000-\u0020]/g, '');
               if (/^on/i.test(name) || (/^(href|xlink:href|src|action|formaction)$/i.test(name) && /^(javascript|vbscript|data):/i.test(url))) {

@@ -66,10 +66,10 @@ const result = spawnSync(process.execPath, ['node_modules/@playwright/test/cli.j
 });
 // Prevent a suite accidentally disappearing from discovery from turning the gate green.
 const minimumCases = {
-  'app.spec.ts': 10, 'markdown.spec.ts': 7, 'markdown-caret.spec.ts': 22, 'markdown-drag.spec.ts': 17,
+  'app.spec.ts': 10, 'markdown.spec.ts': 7, 'markdown-caret.spec.ts': 23, 'markdown-drag.spec.ts': 17,
   'markdown-copy.spec.ts': 3, 'markdown-hit-regression.spec.ts': 7, 'markdown-selection.spec.ts': 6,
   'markdown-states.spec.ts': 16, 'markdown-transition-matrix.spec.ts': 9, 'markdown-wrap.spec.ts': 3,
-  'markdown-spec-conformance.spec.ts': 41,
+  'markdown-spec-conformance.spec.ts': 42,
   'markdown-use.spec.ts': 30 + 4 * (seeds.size - fixedSeeds.length),
   'transition-isolation.spec.ts': 1,
   'w1-editor-p0.spec.ts': 14,
