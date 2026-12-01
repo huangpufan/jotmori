@@ -1,0 +1,4 @@
+interface:
+  display_name: "SSOT Bootstrap"
+  short_description: "Create, resume, or migrate maintained context"
+  default_prompt: "Use $ssot-bootstrap to create, continue or migrate this repository or general space's context, with the user's agreement."
