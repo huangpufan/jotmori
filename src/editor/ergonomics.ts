@@ -3,7 +3,7 @@ import { deletionRange } from './offsets';
 import type { SelectionBridge } from './selection-bridge';
 import type { RenderTree } from './render-tree';
 import type { CaretGeometry } from './caret-geometry';
-import type { Token } from 'marked';
+import { Lexer, Tokenizer } from 'marked';
 import { safeMarkedLexer } from './safe-marked';
 import type { Selection } from '../history';
 import { isSafeExternalUrl } from './links';
@@ -15,8 +15,8 @@ const listPrefix = /^([ \t]*)([-*+]|(\d{1,9})([.)]))([ \t]+)(?:\[([ xX])\]([ \t]
 const quotePrefix = /^[ \t]*(?:>[ \t]*)+/;
 
 function lineStart(text: string, position: number) {
-  const before = text.slice(0, position);
-  return Math.max(before.lastIndexOf('\n'), before.lastIndexOf('\r')) + 1;
+  while (position > 0 && text[position - 1] !== '\r' && text[position - 1] !== '\n') position--;
+  return position;
 }
 
 function lineEnd(text: string, position: number) {
@@ -24,35 +24,130 @@ function lineEnd(text: string, position: number) {
   return next === -1 ? text.length : position + next;
 }
 
-// Marked already handles matching fence lengths and quote/list container boundaries.
-// Its container tokens preserve physical line counts while stripping indentation.
-function touchesCode(text: string, start: number, end: number) {
-  if (!/`{3}|~{3}| {4}|\t/.test(text)) return false;
-  const source = text.replace(/\r\n?/g, '\n');
-  const rowAt = (s: string) => s.split('\n').length - 1;
-  const first = rowAt(text.slice(0, start).replace(/\r\n?/g, '\n'));
-  const last = first + rowAt(text.slice(start, end).replace(/\r\n?/g, '\n'));
-  function visit(tokens: Token[], parent: string, row: number): boolean {
-    let cursor = 0;
-    for (const token of tokens) {
-      const at = parent.indexOf(token.raw, cursor);
-      if (at < 0) continue;
-      row += rowAt(parent.slice(cursor, at));
-      if (row > last) break;
-      const height = rowAt(token.raw);
-      if (row + height >= first) {
-        if (token.type === 'code' &&
-            row + rowAt(token.raw.replace(/\n+$/, '')) >= first) return true;
-        if (token.type === 'list' && visit(token.items, token.raw, row)) return true;
-        if ((token.type === 'blockquote' || token.type === 'list_item') && visit(token.tokens ?? [], token.text, row)) return true;
+// Scan physical lines through the selection. Container indentation is measured
+// in columns, so a tab after a list marker counts from that marker's column.
+export function touchesFence(text: string, start: number, end: number) {
+  if (text[start] === '\n' && text[start - 1] === '\r') start++;
+  if (text[end] === '\n' && text[end - 1] === '\r') end++;
+  const lines = /([^\r\n]*)(?:\r\n?|\n|$)/gy;
+  const containers: ('>' | number)[] = [];
+  let fence = '', paragraph = false, htmlEnd: RegExp | undefined;
+  let indented = false, table = false, previous = '';
+  const rules = Lexer.rules.block.gfm;
+  let pendingBlank = false;
+  let at = 0;
+  while (at <= end || pendingBlank) {
+    const match = lines.exec(text)!;
+    const line = match[1];
+    const selected = at <= end && at + line.length >= start;
+    let pos = 0, column = 0, base = 0, depth = 0;
+    const indent = () => {
+      while (line[pos] === ' ' || line[pos] === '\t') column += line[pos++] === '\t' ? 4 - column % 4 : 1;
+    };
+    indent();
+    while (depth < containers.length) {
+      const container = containers[depth];
+      if (container === '>' && column - base < 4 && line[pos] === '>') {
+        pos++; column++;
+        base = column + Number(line[pos] === ' ' || line[pos] === '\t');
+        indent();
+      } else if (typeof container === 'number' && (column >= base + container || pos === line.length)) {
+        base += container;
+      } else {
+        // Plain text may lazily continue the preceding item's paragraph.
+        if (paragraph && pos < line.length && !/^(?:[-*+>`~#]|\d+[.)]\s)/.test(line.slice(pos))) break;
+        if (at > end) return false;
+        pendingBlank = false;
+        containers.length = depth;
+        if (column - base < 4 && /^(?:[-*+]|\d+[.)])(?:\s|$)/.test(line.slice(pos))) paragraph = false;
+        table = false;
+        indented = false;
+        fence = ''; htmlEnd = undefined;
+        break;
       }
-      cursor = at + token.raw.length;
-      row += height;
+      depth++;
     }
-    return false;
+    const blank = pos === line.length;
+    // The GFM table rule knows which lines interrupt its body (including
+    // indented code). Test just this row in an already-open two-column table.
+    if (table) {
+      const row = 'a|b\n-|-\n' + ' '.repeat(Math.max(0, column - base)) + line.slice(pos);
+      table = !blank && !!rules.table.exec(row)?.[3];
+      if (table) { at = lines.lastIndex; continue; }
+    }
+    // A selected blank belongs to indented code only when another code
+    // line follows in the same containers. Resolve that one-line lookahead
+    // with the same prefix scanner, including quoted and tabbed blanks.
+    if (pendingBlank && !blank) {
+      if (fence || column - base >= 4) return true;
+      if (at > end) return false;
+      pendingBlank = false;
+    }
+    if (htmlEnd) {
+      if (htmlEnd.test(line.slice(pos))) htmlEnd = undefined;
+    } else if (fence) {
+      if (selected) {
+        if (!blank || column > base) return true;
+        pendingBlank = true;
+      }
+      const close = line.slice(pos).trimEnd();
+      if (column - base < 4 && close.startsWith(fence) && (fence[0] === '`' ? /^`+$/.test(close) : /^~+$/.test(close))) fence = '';
+    } else if (blank) {
+      paragraph = false;
+      if (indented && selected) pendingBlank = true;
+    } else {
+      indented = false;
+      while (column - base < 4) {
+        if (line[pos] === '>') {
+          containers.push('>'); column++; pos++;
+          base = column + Number(line[pos] === ' ' || line[pos] === '\t');
+          indent();
+        } else {
+          if (rules.hr.test(line.slice(pos))) break;
+          const marker = /^(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$)/.exec(line.slice(pos));
+          if (!marker || paragraph && /^\d/.test(marker[0]) && parseInt(marker[0]) !== 1) break;
+          pos += marker[0].length; column += marker[0].length;
+          const after = column;
+          indent();
+          const next = column - after > 4 || column === after ? after + 1 : column;
+          containers.push(next - base); base = next;
+        }
+        if (containers.length > 32) return true; // Same literal fallback as the block lexer.
+        paragraph = false;
+      }
+      const body = line.slice(pos);
+      if (column - base >= 4) {
+        indented = !paragraph && !!body;
+        if (indented && selected) return true;
+      } else {
+        const opening = /^(?:`{3,}|~{3,})/.exec(body);
+        if (opening && (body[0] === '~' || body.indexOf('`', opening[0].length) < 0)) {
+          if (selected) return true;
+          fence = opening[0]; paragraph = false;
+        } else if (body.startsWith('<') && rules.html.test(body) &&
+            (!paragraph || rules.paragraph.exec('p\n' + body)?.[0] === 'p')) {
+          const tag = /^<(script|pre|style|textarea)(?=[\s>])/i.exec(body)?.[1];
+          const close = tag ? new RegExp('</' + tag + '>', 'i') : body.startsWith('<!--') ? /-->/ :
+            body.startsWith('<?') ? /\?>/ : body.startsWith('<![CDATA[') ? /\]\]>/ : body.startsWith('<!') ? />/ : /^$/;
+          if (!close.test(body)) htmlEnd = close;
+          paragraph = false;
+        } else {
+          if (paragraph && /^[:| \t-]+$/.test(body) && /[|:]/.test(body)) {
+            const tokenizer = new Tokenizer();
+            new Lexer({ tokenizer, gfm: true });
+            table = !!tokenizer.table(previous + '\n' + body);
+          }
+          const setext: boolean = paragraph && /^(?:=+|-+)[ \t]*$/.test(body);
+          const definition: boolean = !paragraph && body[0] === '[' && rules.def.test(body);
+          paragraph = !!body && !table && !definition && !setext && !rules.heading.test(body) && !rules.hr.test(body);
+          previous = body;
+        }
+      }
+    }
+    if (lines.lastIndex <= at) break;
+    at = lines.lastIndex;
   }
-  const tokens = safeMarkedLexer(source);
-  return !tokens || visit(tokens, source, 0);
+  return false;
 }
 
 function splice(text: string, from: number, to: number, inserted: string, inputType: string,
@@ -68,7 +163,7 @@ export function smartEnter(text: string, selection: Selection): EditorCommand | 
   if (/^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(line)) return null;
   const list = listPrefix.exec(line);
   const prefix = list?.[0] ?? quotePrefix.exec(line)?.[0];
-  if (!prefix || start < from + prefix.length || touchesCode(text, start, end)) return null;
+  if (!prefix || start < from + prefix.length || touchesFence(text, start, end)) return null;
   if (!(text.slice(from + prefix.length, start) + text.slice(end, to)).trim()) {
     return splice(text, from, to, '', 'insertParagraph');
   }
@@ -82,7 +177,7 @@ export function smartEnter(text: string, selection: Selection): EditorCommand | 
 // no marker of its own, even when an earlier line starts a list or quote.
 export function unwrapPrefix(text: string, caret: number): EditorCommand | null {
   const from = lineStart(text, caret);
-  if (from === caret || touchesCode(text, caret, caret)) return null;
+  if (from === caret || touchesFence(text, caret, caret)) return null;
   const line = text.slice(from, lineEnd(text, caret));
   let start = 0, end = 0;
   while (from + end < caret) {
@@ -152,7 +247,7 @@ export function indentList(text: string, selection: Selection, dedent = false): 
   const to = lineEnd(text, last);
   const lines = text.slice(from, to).split(/(\r\n|[\r\n])/);
   const first = listPrefix.exec(lines[0]);
-  if (!first || touchesCode(text, from, last)) return null;
+  if (!first || touchesFence(text, from, last)) return null;
   const preceding = text.slice(0, from).split(/\r\n|[\r\n]/);
   const width = indentWidth(preceding, first, dedent);
   let at = from, start = selection.start, end = selection.end;
@@ -205,7 +300,7 @@ export function blockPaste(text: string, selection: Selection, clipboard: string
   if (!/[\r\n]/.test(clipboard) && !/^ {0,3}(?:#{1,6}(?:[ \t]|$)|>|`{3,}|~{3,})/.test(clipboard)) return null;
   const pasted = clipboard.replace(/\r\n?/g, '\n');
   const blocks = safeMarkedLexer(pasted)?.filter(t => t.type !== 'space');
-  if (!blocks?.length || touchesCode(text, selection.start, selection.end)) return null;
+  if (!blocks?.length || touchesFence(text, selection.start, selection.end)) return null;
   if (blocks.length === 1) {
     const [block] = blocks;
     if (!['heading', 'blockquote', 'table'].includes(block.type) &&
@@ -406,9 +501,7 @@ export function editingHandlers(editor: EditingActions, tree: RenderTree, bridge
     if (e.key === 'Enter') {
       e.preventDefault();
       const block = target.closest<HTMLElement>('.markdown-block');
-      const leaf = block ? bridge.resolveLeaf(block, target) : tree.leaves(preview).find(el => {
-        const range = tree.ranges.get(el)!; return range.start <= editor.selection.start && range.end >= editor.selection.start;
-      });
+      const leaf = block ? bridge.resolveLeaf(block, target) : tree.containing(editor.selection.start);
       if (leaf) {
         const caret = block ? 0 : editor.selection.start - tree.ranges.get(leaf)!.start;
         editor.activateLeaf(leaf, caret);

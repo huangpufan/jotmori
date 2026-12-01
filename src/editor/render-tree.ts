@@ -5,8 +5,12 @@ import { safeMarkedLexer } from './safe-marked';
 import { taskCheckboxSelector } from './task-toggle';
 import { sourceMap } from './offsets';
 import { blankLine, blockSelectors, consumeRawBlock, containerOffsets, fenceContinuation, markChildBlock, markInlineLines, markQuote } from './quote';
-import { openHTMLContext, sanitizedHTML } from './html';
+import { isMarkdown, openHTMLContext, sanitizedHTML } from './html';
 import type { MarkdownEditorLabels, Mark, RenderBlock, SourceRange } from './types';
+
+type Leaf = SourceRange & { maxEnd: number; el: HTMLElement; links: Links };
+type Block = { el: HTMLElement; token?: Token; start: number; end: number; leaves: Leaf[]; tasks: HTMLInputElement[] };
+const crossBlockHTML = /<(?:table|title|textarea)(?=[\s>])/i;
 
 type CopyLabel = 'copyCode' | 'copiedCode' | 'copyFailed';
 
@@ -16,6 +20,33 @@ export class RenderTree {
   get links() { return this.registry.links; }
   text = '';
   private blockOffsets = new WeakMap<Token, { start: number; end: number }>();
+  private blocks: Block[] = [];
+  private owners = new WeakMap<HTMLElement, Block>();
+  private local?: { leaf: HTMLElement; children: DocumentFragment };
+  private patchable = false;
+  private structuralMarkdown = false;
+  markdown = false;
+  generation = 0;
+  leafIndex: Leaf[] = [];
+
+  linksFor(el: HTMLElement) { return (this.ranges.get(el) as Leaf).links; }
+
+  firstLeaf(at: number) {
+    let low = 0, high = this.leafIndex.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (this.leafIndex[mid].maxEnd < at) low = mid + 1;
+      else high = mid;
+    }
+    return low;
+  }
+  containing(start: number, end = start) {
+    for (let i = this.firstLeaf(start); i < this.leafIndex.length; i++) {
+      const leaf = this.leafIndex[i];
+      if (leaf.start > start) break;
+      if (leaf.end >= end) return leaf.el;
+    }
+  }
   readonly fences = new WeakMap<HTMLElement, { continuation: string; empty: boolean }>();
   private missingCells = new WeakMap<HTMLElement, { before: string; after: string }>();
   private copyLabels = new WeakMap<HTMLButtonElement, CopyLabel>();
@@ -52,33 +83,45 @@ export class RenderTree {
     if (rerender) {
       if (target) {
         const range = this.ranges.get(target)!;
-        ordinal = this.leaves(this.preview).filter(el => sameRange(el, range.start, range.end)).indexOf(target);
+        for (let i = this.firstLeaf(range.start); i < this.leafIndex.length; i++) {
+          const { el, start } = this.leafIndex[i];
+          if (el === target || start > range.start) break;
+          if (sameRange(el, range.start, range.end)) ordinal++;
+        }
       }
       rerender();
     }
     let block: HTMLElement | undefined;
     if (target) {
-      // Writing in a separator can merge its neighbors into one paragraph.
-      // Carry the absolute caret into the newly parsed leaf on the next click.
       const at = start + caret;
-      const leaves = this.leaves(this.preview);
-      if (this.ranges.has(target)) block = target;
+      if (this.preview.contains(target)) block = target;
       else {
-        const exact = leaves.filter(el => sameRange(el, start, end));
-        block = exact[ordinal] ?? exact.find(el => el.tagName === target.tagName) ?? exact[0];
+        const exact = [];
+        for (let i = this.firstLeaf(start); i < this.leafIndex.length && this.leafIndex[i].start <= start; i++) {
+          const { el } = this.leafIndex[i];
+          if (sameRange(el, start, end)) exact.push(el);
+        }
+        block = exact[ordinal] ?? exact.find(el => el.tagName === target.tagName) ?? exact[0] ?? this.containing(at);
       }
-      block ??= leaves.find(el => {
-        const range = this.ranges.get(el)!;
-        return range.start <= at && at <= range.end;
-      });
       if (block) {
         ({start, end} = this.ranges.get(block)!);
         caret = at - start;
       }
     } else {
-      block = [...this.preview.children].find(el => Number((el as HTMLElement).dataset.start) === start) as HTMLElement | undefined;
+      const next = this.blockAtOrAfter(start);
+      if (next?.el.dataset.start === String(start)) block = next.el;
     }
     return { block, start, end, caret };
+  }
+
+  private blockAtOrAfter(start: number) {
+    let low = 0, high = this.blocks.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (this.blocks[mid].start < start) low = mid + 1;
+      else high = mid;
+    }
+    return this.blocks[low];
   }
 
   styleField(local: boolean, block?: HTMLElement) {
@@ -91,14 +134,19 @@ export class RenderTree {
   }
 
   mountField(start: number, end: number, local: boolean, block?: HTMLElement) {
-    if (local && block) block.replaceChildren(this.input);
+    if (local && block) {
+      const children = document.createDocumentFragment();
+      while (block.firstChild) children.append(block.firstChild);
+      this.local = { leaf: block, children };
+      block.append(this.input);
+    }
     else if (block && start === end) block.before(this.input);
     else if (block) block.replaceWith(this.input);
     else {
-      const next = [...this.preview.querySelectorAll<HTMLElement>('.markdown-block')].find(el => Number(el.dataset.start) > start);
-      this.preview.insertBefore(this.input, next || this.preview.lastChild);
+      const next = this.blockAtOrAfter(start + 1);
+      this.preview.insertBefore(this.input, next?.el.hasAttribute('data-start') ? next.el : this.preview.lastChild);
     }
-    if (!local) this.preview.querySelectorAll<HTMLElement>('.markdown-block').forEach(el => { const offset = Number(el.dataset.start); if (offset >= start && offset < end) el.remove(); });
+    if (!local && start < end) this.preview.querySelectorAll<HTMLElement>('.markdown-block').forEach(el => { const offset = Number(el.dataset.start); if (offset >= start && offset < end) el.remove(); });
   }
 
   updateLabels() {
@@ -116,7 +164,20 @@ export class RenderTree {
     }
   }
 
-  destroy() {
+  clear() {
+    this.generation++;
+    this.text = '';
+    this.local = undefined;
+    this.blocks = [];
+    this.leafIndex = [];
+    this.owners = new WeakMap();
+    this.patchable = false;
+    this.cancelCopy();
+  }
+
+  private copyGeneration = 0;
+  private cancelCopy() {
+    this.copyGeneration++;
     for (const timer of this.copyTimers) clearTimeout(timer);
     this.copyTimers.clear();
   }
@@ -159,18 +220,19 @@ export class RenderTree {
     let timer: ReturnType<typeof setTimeout>;
     button.onclick = async event => {
       if (this.signal.aborted) return;
+      const generation = this.copyGeneration;
       event.stopPropagation();
       clearTimeout(timer); this.copyTimers.delete(timer); button.disabled = true;
       try {
         await navigator.clipboard.writeText(this.codePayload(code, token, root));
-        if (this.signal.aborted) return;
+        if (generation !== this.copyGeneration) return;
         feedback('copiedCode', 'check', true);
         timer = setTimeout(() => {
           this.copyTimers.delete(timer);
           feedback('copyCode', 'copy');
         }, 1500);
         this.copyTimers.add(timer);
-      } catch { if (!this.signal.aborted) feedback('copyFailed', 'copy'); }
+      } catch { if (generation === this.copyGeneration) feedback('copyFailed', 'copy'); }
       finally { button.disabled = false; }
     };
     pre.append(button);
@@ -360,10 +422,10 @@ export class RenderTree {
     }
   }
   fitTables() {
-    for (const table of this.preview.querySelectorAll<HTMLTableElement>('table')) {
-      const columns = table.rows[0]?.cells.length || 1;
-      table.classList.toggle('markdown-table-wrap', table.clientWidth / columns < 80);
-    }
+    const sizes = Array.from(this.preview.querySelectorAll('table'), table => ({
+      table, wrap: table.clientWidth / (table.rows[0]?.cells.length || 1) < 80,
+    }));
+    for (const { table, wrap } of sizes) table.classList.toggle('markdown-table-wrap', wrap);
   }
   // A table can foster-parent Markdown outside the table, and an unclosed
   // RCDATA element consumes subsequent markup as text. Those HTML parser
@@ -415,9 +477,138 @@ export class RenderTree {
     }
   }
 
-  render(text: string, tokens: TokensList | null, appendAtEnd: () => void) {
+  private buildBlock(token: Token, start: number, original: (at: number) => number, mark: Mark, links: Links) {
+    const block = document.createElement('div');
+    block.className = 'markdown-block'; block.dataset.start = String(original(start));
+    block.tabIndex = 0; block.setAttribute('aria-label', this.labels.editParagraph);
+    const html = marked.parser(Object.assign([token], { links }));
+    sanitizedHTML(block, html);
+    if (token.type === 'space') {
+      const lines = token.raw.split('\n');
+      let position = start;
+      lines.forEach((line, i) => {
+        // At an interior boundary, the first and last fragments belong
+        // to the neighboring content lines. Every row between them is real.
+        if ((i > 0 || original(start) === 0) && (i < lines.length - 1 || original(start + token.raw.length) === this.text.length)) {
+          block.append(blankLine(line, position, mark));
+        }
+        position += line.length + 1;
+      });
+    }
+    const tokenMark: Mark = (el, from, to) => mark(el, start + from, start + to);
+    this.prepareLeaves(block, token, tokenMark);
+    const part: Block = { el: block, token, start: original(start), end: original(start + token.raw.length), leaves: [], tasks: [] };
+    return { part, tokenMark, html };
+  }
+
+  private indexBlock(block: Block, links: Links) {
+    this.owners.set(block.el, block);
+    if (block.token) this.blockOffsets.set(block.token, block);
+    if (block.token?.type === 'list' || block.token?.type === 'blockquote') {
+      block.tasks = [...block.el.querySelectorAll<HTMLInputElement>('input[type=checkbox]')].filter(el => this.taskMarkers.has(el));
+    }
+    block.leaves = this.leaves(block.el).map(el => {
+      const range = this.ranges.get(el)!;
+      const leaf = { ...range, maxEnd: range.end, el, links };
+      this.ranges.set(el, leaf);
+      return leaf;
+    }).sort((a, b) => a.start - b.start || a.end - b.end);
+  }
+
+  restoreLocal() {
+    if (!this.local) return false;
+    const { leaf, children } = this.local;
+    this.local = undefined;
+    this.generation++;
+    this.preview.prepend(this.input);
+    leaf.replaceChildren(children);
+    return true;
+  }
+
+  preparePatch(text: string, rawField: string, requireMarkdown: boolean) {
+    const leaf = this.local?.leaf;
+    if (!this.patchable || !leaf) return false;
+    // A terminating newline owns a synthetic editable row outside the token.
+    if (/[\r\n]$/.test(text) !== /[\r\n]$/.test(this.text)) return false;
+    const old = this.owners.get(leaf.closest<HTMLElement>('.markdown-block')!);
+    const range = this.ranges.get(leaf)!;
+    // Restrict the changed bytes to one physical line. An unchanged multiline
+    // prefix or suffix inside the active leaf is still safe to keep.
+    if (!old?.token || old.token.type === 'space' || !rawField.trim()) return false;
+    let left = 0, before = range.source.length, after = rawField.length;
+    while (left < before && left < after && range.source[left] === rawField[left]) left++;
+    while (before > left && after > left && range.source[before - 1] === rawField[after - 1]) { before--; after--; }
+    if (/[\r\n]/.test(range.source.slice(left, before)) || /[\r\n]/.test(rawField.slice(left, after))) return false;
+    const delta = text.length - this.text.length;
+    const raw = text.slice(old.start, old.end + delta);
+    // Opening an HTML block, a reference, or a fence can absorb later blocks.
+    const fenceLine = /^ {0,3}(?:`{3}|~{3})/m;
+    if (crossBlockHTML.test(raw) || /<|\]:/.test(rawField) || fenceLine.test(rawField) ||
+        old.token.type !== 'code' && fenceLine.test(raw)) return false;
+    const index = this.blocks.indexOf(old);
+    // Across adjacent blocks the preview safety budget can carry emphasis
+    // openers forward. Recheck the document if this edit touches a delimiter.
+    if (this.blocks[index - 1]?.token?.type !== 'space' || this.blocks[index + 1]?.token?.type !== 'space') {
+      const at = Math.max(0, left - 1);
+      if (/[*_]/.test(range.source.slice(at, before + 1)) || /[*_]/.test(rawField.slice(at, after + 1))) return false;
+    }
+    const tokens = safeMarkedLexer(raw);
+    const map = raw.includes('\r') ? sourceMap(raw) : undefined;
+    const token = tokens?.[0];
+    if (!tokens || tokens.length !== 1 || !token || token.type !== old.token.type ||
+        token.raw !== (map?.value ?? raw) || Object.keys(tokens.links).length) return false;
+    // A changed first line can become a continuation of the preceding list
+    // or table even when it parses as a paragraph by itself.
+    if (old.token.type !== 'heading' && index > 0 && this.blocks[index - 1].token?.type !== 'space' &&
+        range.start === old.start) return false;
+    const markdown = this.structuralMarkdown || isMarkdown(text, tokens);
+    if (requireMarkdown && !markdown) return false;
+    return () => {
+      this.markdown = markdown;
+      this.replaceBlock(index, token, tokens.links, text, delta, map);
+    };
+  }
+
+  private replaceBlock(index: number, token: Token, links: Links, text: string, delta: number, map?: ReturnType<typeof sourceMap>) {
+    const old = this.blocks[index];
+    this.generation++;
     this.text = text;
-    this.preview.replaceChildren(this.input);
+    const original = (at: number) => old.start + (map?.offsets[at] ?? at);
+    const mark: Mark = (el, from, to) => this.mark(el, original(from), original(to), text.slice(original(from), original(to)));
+    const { part } = this.buildBlock(token, 0, original, mark, links);
+    this.indexBlock(part, links);
+    let at = this.firstLeaf(old.leaves[0].start);
+    while (this.leafIndex[at] !== old.leaves[0]) at++;
+    const replacement = document.createDocumentFragment();
+    replacement.append(part.el);
+    this.preview.prepend(this.input);
+    old.el.replaceWith(replacement);
+    this.local = undefined;
+    this.blocks[index] = part;
+    // A table may have more cells than the JS argument limit permits.
+    let maxEnd = this.leafIndex[at - 1]?.maxEnd ?? 0;
+    for (const leaf of part.leaves) leaf.maxEnd = maxEnd = Math.max(maxEnd, leaf.end);
+    this.leafIndex = this.leafIndex.slice(0, at).concat(part.leaves, this.leafIndex.slice(at + old.leaves.length));
+    if (delta) for (let i = index + 1; i < this.blocks.length; i++) {
+      const block = this.blocks[i];
+      block.start += delta; block.end += delta;
+      if (block.el.hasAttribute('data-start')) block.el.dataset.start = String(block.start);
+      for (const r of block.leaves) {
+        r.start += delta; r.end += delta; r.maxEnd += delta;
+        r.el.dataset.editStart = String(r.start); r.el.dataset.editEnd = String(r.end);
+      }
+      for (const task of block.tasks) this.taskMarkers.set(task, this.taskMarkers.get(task)! + delta);
+    }
+    if (token.type === 'table') this.fitTables();
+  }
+
+  render(text: string, tokens: TokensList | null, appendAtEnd: () => void) {
+    this.clear();
+    this.text = text;
+    this.structuralMarkdown = isMarkdown('', tokens);
+    this.markdown = this.structuralMarkdown || isMarkdown(text, tokens);
+    const fragment = document.createDocumentFragment();
+    this.patchable = !!tokens && !Object.keys(tokens.links).length && !crossBlockHTML.test(text);
     const map = tokens && text.includes('\r') ? sourceMap(text) : undefined;
     const normalized = map?.value ?? text;
     const original = (at: number) => map?.offsets[at] ?? at;
@@ -429,41 +620,24 @@ export class RenderTree {
       literal.textContent = text;
       this.mark(literal, 0, text.length, text);
       block.append(literal);
-      this.preview.append(block);
+      this.blocks.push({ el: block, start: 0, end: text.length, leaves: [], tasks: [] });
+      fragment.append(block);
     }
     const mark: Mark = (el, from, to) => {
       const start = original(from), end = original(to);
       this.mark(el, start, end, text.slice(start, end));
     };
-    const contexts: RenderBlock[] | undefined = /<(?:table|title|textarea)(?=[\s>])/i.test(normalized) ? [] : undefined;
+    const contexts: RenderBlock[] | undefined = crossBlockHTML.test(normalized) ? [] : undefined;
     for (const token of tokens ?? []) {
       const tokenStart = normalized.indexOf(token.raw, normalizedStart);
       const start = tokenStart < 0 ? normalizedStart : tokenStart;
       normalizedStart = start + token.raw.length;
       // Definitions supply link targets without drawing a row on the paper.
-      if (token.type === 'def') continue;
-      const block = document.createElement('div');
-      block.className = 'markdown-block'; block.dataset.start = String(original(start));
-      block.tabIndex = 0; block.setAttribute('aria-label', this.labels.editParagraph);
-      const html = marked.parser(Object.assign([token], { links: this.links }));
-      sanitizedHTML(block, html);
-      if (token.type === 'space') {
-        const lines = token.raw.split('\n');
-        let position = start;
-        lines.forEach((line, i) => {
-          // At an interior boundary, the first and last fragments belong
-          // to the neighboring content lines. Every row between them is real.
-          if ((i > 0 || start === 0) && (i < lines.length - 1 || normalizedStart === normalized.length)) {
-            block.append(blankLine(line, position, mark));
-          }
-          position += line.length + 1;
-        });
-      }
-      const tokenMark: Mark = (el, from, to) => mark(el, start + from, start + to);
-      this.blockOffsets.set(token, { start: original(start), end: original(normalizedStart) });
-      this.prepareLeaves(block, token, tokenMark);
-      contexts?.push({ block, token, html, mark: tokenMark, start, end: normalizedStart });
-      this.preview.append(block);
+      if (token.type === 'def') { this.patchable = false; continue; }
+      const { part, html, tokenMark } = this.buildBlock(token, start, original, mark, this.links);
+      this.blocks.push(part);
+      contexts?.push({ block: part.el, token, html, mark: tokenMark, start, end: normalizedStart });
+      fragment.append(part.el);
     }
     if (contexts) this.renderHTMLContexts(contexts);
     // Marked absorbs a single terminating newline into the previous token.
@@ -471,11 +645,20 @@ export class RenderTree {
       const trailingLine = document.createElement('div');
       trailingLine.className = 'markdown-block';
       trailingLine.append(blankLine('', normalized.length, mark));
-      this.preview.append(trailingLine);
+      this.blocks.push({ el: trailingLine, start: text.length, end: text.length, leaves: [], tasks: [] });
+      fragment.append(trailingLine);
     }
     const append = document.createElement('button'); append.type = 'button'; append.className = 'markdown-append'; append.setAttribute('aria-label', this.labels.appendText);
     append.onclick = () => { if (!this.signal.aborted) appendAtEnd(); };
-    this.preview.append(append);
+    for (const block of this.blocks) {
+      this.indexBlock(block, this.links);
+      for (const leaf of block.leaves) this.leafIndex.push(leaf);
+    }
+    this.leafIndex.sort((a, b) => a.start - b.start || a.end - b.end);
+    let maxEnd = 0;
+    for (const leaf of this.leafIndex) leaf.maxEnd = maxEnd = Math.max(maxEnd, leaf.end);
+    fragment.append(append);
+    this.preview.replaceChildren(this.input, fragment);
     this.fitTables();
   }
 }

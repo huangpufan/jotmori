@@ -1,4 +1,4 @@
-import type { Links } from 'marked';
+import type { Links, TokensList } from 'marked';
 import { safeMarkedLexer } from './editor/safe-marked';
 import { isMarkdown } from './editor/html';
 import { defaultEditorLabels, type EditMode, type EditorCommand, type SourceRange, type MarkdownEditorLabels } from './editor/types';
@@ -48,12 +48,22 @@ export class MarkdownEditor {
   private tree: RenderTree;
   private bridge: SelectionBridge;
   private caret: CaretGeometry;
-  readonly find: FindReplaceController = new FindReplaceController(this,
-    (matches, active) => this.paintMatches(matches, active));
+  private replacingMatch = false;
+  readonly find: FindReplaceController;
   constructor(private input: HTMLTextAreaElement, private options: MarkdownEditorOptions = {}) {
     const signal = this.lifetime.signal;
     this.field = new FieldCodec(input);
     const editor = this;
+    this.find = new FindReplaceController({
+      get text() { return editor.text; },
+      getSelection: () => this.getSelection(),
+      revealRange: (start, end) => this.revealRange(start, end),
+      replaceRange: (start, end, replacement) => {
+        this.replacingMatch = true;
+        try { return this.replaceRange(start, end, replacement); }
+        finally { this.replacingMatch = false; }
+      },
+    }, (matches, active) => this.paintMatches(matches, active));
     const actions = {
       get ranges() { return editor.ranges; },
       get links() { return editor.links; },
@@ -100,7 +110,7 @@ export class MarkdownEditor {
       this.field.sync();
       if (!this.composing && !(event as InputEvent).isComposing) this.materializeBreak();
       this.caret.resize();
-      if (this.find.query && this.editing && !this.composing) this.find.refresh();
+      if (this.find.query && this.editing && !this.composing && !this.replacingMatch) this.find.refresh();
     }, { signal });
     input.addEventListener('compositionstart', () => { this.composing = true; }, { signal });
     input.addEventListener('compositionend', () => {
@@ -113,8 +123,8 @@ export class MarkdownEditor {
         this.blurTimers.delete(timer);
         // Keep plain notes and the empty-note writing surface immediately editable.
         if (document.activeElement?.closest('.jot-find-bar')) return;
-        if (!this.editing || this.preview.contains(document.activeElement) || this.composing || !this.input.value || !isMarkdown(this.text)) return;
-        this.render();
+        if (!this.editing || this.preview.contains(document.activeElement) || this.composing || !this.input.value) return;
+        this.finishReading({ requireMarkdown: true });
       }, 0);
       this.blurTimers.add(timer);
     }, { signal });
@@ -123,7 +133,10 @@ export class MarkdownEditor {
       const registry = this.ranges, pasted = this.text;
       queueMicrotask(() => {
         if (!signal.aborted && registry === this.ranges && this.mode === 'source' && pasted === this.text &&
-            !this.composing && !input.disabled && isMarkdown(pasted)) this.renderPaste();
+            !this.composing && !input.disabled) {
+          const tokens = safeMarkedLexer(pasted);
+          if (isMarkdown(pasted, tokens)) this.renderPaste(tokens);
+        }
       });
     }, { signal });
     const keys = editingHandlers(actions, this.tree, this.bridge, this.caret);
@@ -219,8 +232,8 @@ export class MarkdownEditor {
       this.emptyFence = false;
     }
   }
-  private renderPaste() {
-    this.render();
+  private renderPaste(tokens?: TokensList | null) {
+    this.render(tokens);
     this.afterPaste = true;
   }
   get text() { return this.editing ? this.prefix + this.field.fieldSource() + this.suffix : this.sourceText; }
@@ -239,7 +252,13 @@ export class MarkdownEditor {
     if (this.beforeSelection) return this.beforeSelection;
     return this.editing ? this.field.getSelection(this.prefix.length) : this.selection;
   }
+  private cancelBlur() {
+    for (const timer of this.blurTimers) clearTimeout(timer);
+    this.blurTimers.clear();
+  }
   set(text: string, selection: Selection) {
+    this.cancelBlur();
+    this.caret.reset();
     this.appendBreak = false; this.emptyFence = false; this.afterPaste = false;
     this.prefix = ''; this.suffix = ''; this.sourceText = text; this.selection = selection; this.changeMode('reading');
     for (const property of ['font-size', 'font-weight', 'line-height', 'font-family', 'min-height']) this.input.style.removeProperty(property);
@@ -262,7 +281,7 @@ export class MarkdownEditor {
     const local = !!target;
     let block: HTMLElement | undefined;
     ({ block, start, end, caret } = this.tree.resolveEditBlock(start, end, caret, target,
-      this.editing ? () => this.render() : undefined));
+      this.editing ? () => this.finishReading({ focus: !takeFocus }) : undefined));
     this.appendBreak = false;
     this.tree.styleField(local, block);
     this.prefix = text.slice(0, start); this.suffix = text.slice(end); this.field.setField(text.slice(start, end), text, start);
@@ -296,6 +315,8 @@ export class MarkdownEditor {
 
   private showSource(text: string, selection: Selection) {
     const focused = document.activeElement === this.input;
+    this.tree.clear();
+    this.ranges = new WeakMap();
     this.prefix = ''; this.suffix = '';
     this.appendBreak = false; this.emptyFence = false;
     this.changeMode('source');
@@ -353,7 +374,7 @@ export class MarkdownEditor {
 
   private paintView() {
     return { mode: this.mode, preview: this.preview, ranges: this.ranges, links: this.links,
-      find: this.find, highlights: this.highlights };
+      tree: this.tree, find: this.find, highlights: this.highlights };
   }
 
   private paintMatches(matches: FindMatch[], active: number) {
@@ -366,7 +387,7 @@ export class MarkdownEditor {
       ...this.paintView(), bridge: this.bridge, get mode() { return editor.mode; }, get text() { return editor.text; },
       get prefix() { return editor.prefix; }, get suffix() { return editor.suffix; },
       composing: this.composing, input: this.input, field: this.field, caret: this.caret,
-      render: () => this.render(), setSelection: selection => { this.selection = selection; },
+      render: () => this.finishReading({ retainMatches: true }), setSelection: selection => { this.selection = selection; },
       resumeAt: (selection, focus) => this.resumeAt(selection, focus),
       showSource: (text, selection) => this.showSource(text, selection),
     });
@@ -411,9 +432,7 @@ export class MarkdownEditor {
   }
   private resumeAt(selection: Selection, takeFocus = true) {
     if (this.editing) this.render();
-    const leaf = this.tree.leaves(this.preview).find(el => {
-      const r = this.ranges.get(el)!; return r.start <= selection.start && r.end >= selection.end;
-    });
+    const leaf = this.tree.containing(selection.start, selection.end);
     if (leaf && this.ranges.get(leaf)!.end >= selection.end) {
       this.activateLeaf(leaf, selection.start - this.ranges.get(leaf)!.start, takeFocus);
     } else if (selection.start === selection.end) {
@@ -432,21 +451,45 @@ export class MarkdownEditor {
     if (this.bridge.restoreSelection(selection)) return;
     this.resumeAt(selection);
   }
-  render(tokens = safeMarkedLexer(this.text)) {
+  render(tokens?: TokensList | null) { this.finishReading({ tokens }); }
+
+  private finishReading({ tokens, focus = true, requireMarkdown = false, retainMatches = false }: {
+    tokens?: TokensList | null; focus?: boolean; requireMarkdown?: boolean; retainMatches?: boolean;
+  }) {
     const scrollTop = this.preview.scrollTop;
     const wasFocused = document.activeElement === this.input;
-    const text = this.text;
-    this.selection = this.getSelection();
+    const local = this.mode === 'local' && this.ranges.get(this.input.parentElement!);
+    const field = local ? this.field.fieldSource() : '';
+    const sameBounds = local && this.prefix.length === local.start && this.suffix.length === this.tree.text.length - local.end;
+    const unchanged = sameBounds && field === local.source;
+    const text = unchanged ? this.tree.text : this.text;
+    const selection = this.getSelection();
+    if (unchanged && requireMarkdown && !this.tree.markdown) return;
+    if (wasFocused && focus && unchanged) this.preview.focus({ preventScroll: true });
+    const patch = sameBounds && !unchanged && this.tree.preparePatch(text, field, requireMarkdown);
+    if (!unchanged && !patch) {
+      if (tokens === undefined) tokens = safeMarkedLexer(text);
+      if (requireMarkdown && !isMarkdown(text, tokens)) return;
+    }
+    this.selection = selection;
     this.appendBreak = false; this.emptyFence = false; this.afterPaste = false;
     this.prefix = ''; this.suffix = ''; this.sourceText = text;
     this.field.reset();
-    this.changeMode('reading'); this.input.hidden = true; this.input.value = text;
-    this.ranges = new WeakMap();
-    this.links = tokens?.links ?? {};
-    this.tree.render(text, tokens, () => this.appendAtEnd());
+    this.changeMode('reading'); this.input.hidden = true;
+    if (unchanged) this.tree.restoreLocal();
+    else if (patch) patch();
+    else {
+      this.ranges = new WeakMap();
+      this.links = tokens?.links ?? {};
+      this.tree.render(text, tokens ?? null, () => this.appendAtEnd());
+    }
+    this.input.value = text;
     this.preview.scrollTop = scrollTop;
-    if (this.find.query) this.find.refresh();
-    if (wasFocused) this.preview.focus({ preventScroll: true });
+    if (this.find.query && !this.replacingMatch) {
+      if (unchanged || retainMatches) this.paintMatches(this.find.matches, this.find.index);
+      else this.find.refresh();
+    }
+    if (wasFocused && focus && !unchanged) this.preview.focus({ preventScroll: true });
   }
   private appendAtEnd() {
     if (this.input.readOnly || this.input.disabled || this.composing) return;
@@ -467,9 +510,8 @@ export class MarkdownEditor {
     if (this.lifetime.signal.aborted) return;
     this.lifetime.abort();
     this.observer.disconnect();
-    for (const timer of this.blurTimers) clearTimeout(timer);
-    this.blurTimers.clear();
-    this.tree.destroy();
+    this.cancelBlur();
+    this.caret.destroy();
     this.highlights.show([]);
     this.showSource(this.text, this.getSelection());
     this.preview.replaceWith(this.input);

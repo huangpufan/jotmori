@@ -4,7 +4,7 @@ import type { Selection } from '../history';
 import { inlineRuns, sourceBoundary, sourceMap, visibleBoundary } from './offsets';
 import type { RenderTree } from './render-tree';
 
-export function offsetRuns(leaf: HTMLElement, source: string, links: Links) {
+function computeRuns(leaf: HTMLElement, source: string, links: Links) {
   const display = leaf.textContent ?? '';
   if (source === display || leaf.tagName === 'CODE' && display === source + '\n') return [{text: source, start: 0, end: source.length}];
   if (leaf.tagName !== 'CODE') {
@@ -22,6 +22,16 @@ export function offsetRuns(leaf: HTMLElement, source: string, links: Links) {
     if (match >= 0) at = start + text.length;
     return { text, start: map?.offsets[start] ?? start, end: map?.offsets[at] ?? at };
   });
+}
+
+const runCache = new WeakMap<HTMLElement, { source: string; links: Links; runs: ReturnType<typeof computeRuns> }>();
+
+export function offsetRuns(leaf: HTMLElement, source: string, links: Links) {
+  const cached = runCache.get(leaf);
+  if (cached && cached.source === source && cached.links === links) return cached.runs;
+  const runs = computeRuns(leaf, source, links);
+  runCache.set(leaf, { source, links, runs });
+  return runs;
 }
 
 export class SelectionBridge {
@@ -120,7 +130,7 @@ export class SelectionBridge {
     return { start, end, direction: backward ? 'backward' : 'forward' };
   }
   private offsetRuns(leaf: HTMLElement) {
-    return offsetRuns(leaf, this.tree.ranges.get(leaf)!.source, this.tree.links);
+    return offsetRuns(leaf, this.tree.ranges.get(leaf)!.source, this.tree.linksFor(leaf));
   }
 
   restoreSelection(selection: Selection) {
@@ -143,9 +153,7 @@ export class SelectionBridge {
     return sourceBoundary(this.offsetRuns(leaf), prefix.toString().length, node instanceof Text && offset < node.length);
   }
   renderedPoint(at: number) {
-    const leaf = this.tree.leaves(this.tree.preview).find(el => {
-      const r = this.tree.ranges.get(el)!; return at >= r.start && at <= r.end;
-    });
+    const leaf = this.tree.containing(at);
     if (!leaf) return;
     let left = visibleBoundary(this.offsetRuns(leaf), at - this.tree.ranges.get(leaf)!.start);
     const walker = document.createTreeWalker(leaf, NodeFilter.SHOW_TEXT);

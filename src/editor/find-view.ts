@@ -9,7 +9,10 @@ import type { FieldCodec } from './field-codec';
 import type { FindMatch, FindReplaceController } from './find-replace';
 import type { FindHighlights } from './find-highlights';
 
+import type { RenderTree } from './render-tree';
+
 interface PaintView {
+  tree?: RenderTree;
   mode: EditMode;
   preview: HTMLElement;
   ranges: WeakMap<HTMLElement, SourceRange>;
@@ -83,15 +86,17 @@ export function paintMatches(view: PaintView, matches: FindMatch[], active: numb
     const budget = view.find.truncated ? TRUNCATED_FIND_HIGHLIGHTS : MAX_FIND_HIGHLIGHTS;
     const first = Math.max(0, Math.min(active - budget / 2, matches.length - budget));
     const limit = Math.min(matches.length, first + budget);
-    const leaves = view.preview.getElementsByClassName('markdown-leaf');
+    const tree = view.tree;
+    const leaves = tree ? undefined : view.preview.getElementsByClassName('markdown-leaf');
     let complete = 0;
-    for (let n = 0; complete < limit - first; n++) {
-      const leaf = leaves.item(n) as HTMLElement | null;
+    for (let n = tree?.firstLeaf(matches[first].start) ?? 0; complete < limit - first; n++) {
+      const leaf = tree?.leafIndex[n]?.el ?? leaves?.item(n) as HTMLElement | undefined;
       if (!leaf) break;
       const source = view.ranges.get(leaf);
       if (!source) continue;
       const { start, end } = source;
-      if (start >= matches[limit - 1].end || end <= matches[first].start) continue;
+      if (tree && start >= matches[limit - 1].end) break;
+      if (end <= matches[first].start) continue;
       // HTML table foster parenting can move a later source leaf ahead of an earlier one.
       let index = first, high = limit;
       while (index < high) {
@@ -99,8 +104,12 @@ export function paintMatches(view: PaintView, matches: FindMatch[], active: numb
         if (matches[mid].end <= start) index = mid + 1;
         else high = mid;
       }
-      if (index === limit || matches[index].start >= end) continue;
-      const runs = offsetRuns(leaf, source.source, view.links);
+      if (index === limit) continue;
+      if (matches[index].start >= end) {
+        if (tree) n = Math.max(n, tree.firstLeaf(matches[index].start) - 1);
+        continue;
+      }
+      const runs = offsetRuns(leaf, source.source, tree?.linksFor(leaf) ?? view.links);
       const walker = document.createTreeWalker(leaf, NodeFilter.SHOW_TEXT);
       let node = walker.nextNode() as Text | null, base = 0;
       const point = (source: number) => {
@@ -122,8 +131,12 @@ export function paintMatches(view: PaintView, matches: FindMatch[], active: numb
           range.selectNodeContents(a.node);
           range.setStart(a.node, a.offset);
           ranges.set(i, range);
+          range.setEnd(b.node, b.offset);
+        } else {
+          // Foster parenting can reverse two leaves in the visible document.
+          if (range.comparePoint(a.node, a.offset) < 0) range.setStart(a.node, a.offset);
+          if (range.comparePoint(b.node, b.offset) > 0) range.setEnd(b.node, b.offset);
         }
-        range.setEnd(b.node, b.offset);
       }
     }
   }

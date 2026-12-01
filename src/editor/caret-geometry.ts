@@ -83,11 +83,12 @@ export class CaretGeometry {
       const [current, boundary] = this.fieldCaretRows([caret, edge]);
       if (Math.abs(current - boundary) > 1) return false;
     }
-    const leaves = this.tree.leaves(this.tree.preview);
-    const current = leaves.indexOf(this.tree.input.parentElement!);
-    if (current < 0) return false;
-    for (let i = current + (down ? 1 : -1); i >= 0 && i < leaves.length; i += down ? 1 : -1) {
-      const leaf = leaves[i];
+    const walker = document.createTreeWalker(this.tree.preview, NodeFilter.SHOW_ELEMENT, {
+      acceptNode: el => this.tree.ranges.has(el as HTMLElement) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP,
+    });
+    walker.currentNode = this.tree.input.parentElement!;
+    while (down ? walker.nextNode() : walker.previousNode()) {
+      const leaf = walker.currentNode as HTMLElement;
       if (leaf.classList.contains('markdown-blank-line')) continue;
       const column = caret - (value.slice(0, caret).lastIndexOf('\n') + 1);
       const { source } = this.tree.ranges.get(leaf)!;
@@ -102,29 +103,85 @@ export class CaretGeometry {
     }
     return false;
   }
-  private fieldCaretRows(offsets: number[]) {
-    const field = this.tree.input.getBoundingClientRect();
-    const mirror = document.createElement('div');
-    const style = getComputedStyle(this.tree.input);
-    for (const property of ['font', 'line-height', 'letter-spacing', 'white-space', 'overflow-wrap',
-      'word-break', 'text-indent', 'tab-size', 'padding', 'border', 'box-sizing', 'direction']) {
-      mirror.style.setProperty(property, style.getPropertyValue(property));
+  private mirror?: HTMLDivElement;
+  private styleKey = '';
+  private columns = 1;
+  private lineIndex?: { value: string; columns: number; starts: number[]; rows: number[]; total: number };
+
+  private sourceWindow(value: string, at: number) {
+    if (!this.lineIndex || this.lineIndex.value !== value || this.lineIndex.columns !== this.columns) {
+      const starts = [], rows = [];
+      let total = 0, start = 0;
+      while (start <= value.length) {
+        starts.push(start); rows.push(total);
+        const next = value.indexOf('\n', start);
+        const length = (next < 0 ? value.length : next) - start;
+        total += Math.max(1, Math.ceil(length / this.columns));
+        if (next < 0) break;
+        start = next + 1;
+      }
+      this.lineIndex = { value, columns: this.columns, starts, rows, total };
     }
-    Object.assign(mirror.style, { position:'fixed', visibility:'hidden', pointerEvents:'none', top:'0', left:'0', width:field.width+'px' });
-    const text = document.createTextNode(this.tree.input.value + '\u200b');
-    mirror.append(text);
-    document.body.append(mirror);
-    const origin = field.top - mirror.getBoundingClientRect().top - this.tree.input.scrollTop;
+    const { starts, rows, total } = this.lineIndex;
+    let low = 0, high = starts.length;
+    while (low + 1 < high) {
+      const mid = (low + high) >>> 1;
+      if (starts[mid] <= at) low = mid;
+      else high = mid;
+    }
+    const wraps = Math.floor((at - starts[low]) / this.columns);
+    return { from: starts[low] + wraps * this.columns, fraction: (rows[low] + wraps) / total };
+  }
+  private fieldCaretRows(offsets: number[]) {
+    const { input } = this.tree;
+    const field = input.getBoundingClientRect();
+    const style = getComputedStyle(input);
+    const key = [field.width, style.font, style.lineHeight, style.letterSpacing, style.direction,
+      input.className, this.editor.mode].join('|');
+    if (!this.mirror) {
+      this.mirror = document.createElement('div');
+      this.mirror.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;top:0;left:0';
+      this.mirror.append(document.createTextNode(''));
+      document.body.append(this.mirror);
+    }
+    const mirror = this.mirror;
+    if (key !== this.styleKey) {
+      this.styleKey = key;
+      for (const property of ['font', 'line-height', 'letter-spacing', 'white-space', 'overflow-wrap',
+        'word-break', 'text-indent', 'tab-size', 'padding', 'border', 'box-sizing', 'direction']) {
+        mirror.style.setProperty(property, style.getPropertyValue(property));
+      }
+      mirror.style.width = field.width + 'px';
+      const width = input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      this.columns = Math.max(1, Math.floor(width / (parseFloat(style.fontSize) * 0.55)) || 1);
+    }
+    const value = input.value;
+    const end = Math.max(...offsets);
+    let from = 0, skippedHeight = 0;
+    if (this.editor.mode === 'source' && value.length > 65536) {
+      const windowStart = Math.max(0, Math.min(...offsets) - 2048);
+      // Estimate wrapped rows outside the measured window. Calibrate against
+      // the field's actual height, so both ends of a long note stay anchored.
+      const window = this.sourceWindow(value, windowStart);
+      from = window.from;
+      skippedHeight = window.fraction * input.scrollHeight;
+    }
+    const text = mirror.firstChild as Text;
+    text.data = value.slice(from, end + 1) + (end >= value.length ? '\u200b' : '');
+    const origin = field.top + skippedHeight - input.scrollTop;
     const range = document.createRange();
-    const rows = offsets.map(offset => {
-      range.setStart(text, offset);
+    return offsets.map(offset => {
+      range.setStart(text, offset - from);
       range.collapse(true);
       const rect = range.getBoundingClientRect();
       return origin + rect.top + rect.height / 2;
     });
-    mirror.remove();
-    return rows;
   }
+  reset() {
+    this.lineIndex = undefined;
+    if (this.mirror?.firstChild) this.mirror.firstChild.textContent = '';
+  }
+  destroy() { this.reset(); this.mirror?.remove(); }
   revealClickedCaret(pointerY: number) {
     const viewport = this.tree.preview.getBoundingClientRect();
     const field = this.tree.input.getBoundingClientRect();
@@ -152,7 +209,7 @@ export class CaretGeometry {
 
     // A textarea selection cannot cross into another DOM node. Leave native
     // single-field scrolling/selection alone until the gesture needs both.
-    let registry = this.tree.ranges;
+    let generation = this.tree.generation;
     let anchor: ReturnType<SelectionBridge['renderedPoint']>;
     let x = down.clientX, y = down.clientY, frame = 0;
     const update = () => {
@@ -165,7 +222,7 @@ export class CaretGeometry {
     };
     const scroll = () => {
       frame = 0;
-      if (!anchor?.node.isConnected || registry !== this.tree.ranges) { finish(); return; }
+      if (!anchor?.node.isConnected || generation !== this.tree.generation) { finish(); return; }
       const rect = this.tree.preview.getBoundingClientRect();
       const distance = y < rect.top + 16 ? y - rect.top - 16 : Math.max(0, y - rect.bottom + 16);
       const before = this.tree.preview.scrollTop;
@@ -175,7 +232,7 @@ export class CaretGeometry {
     };
     const move = (event: PointerEvent) => {
       if (event.pointerId !== down.pointerId) return;
-      if (!event.buttons || registry !== this.tree.ranges || this.tree.input.readOnly || this.editor.composing) { finish(); return; }
+      if (!event.buttons || generation !== this.tree.generation || this.tree.input.readOnly || this.editor.composing) { finish(); return; }
       x = event.clientX; y = event.clientY;
       // Read after the browser placed the initial caret, before its first drag update.
       source ??= this.editor.getSelection().start;
@@ -184,7 +241,7 @@ export class CaretGeometry {
         if (fromInput && document.elementFromPoint(x, y) === this.tree.input) return;
         this.tree.preview.setPointerCapture(down.pointerId);
         if (this.editor.mode !== 'reading') this.editor.render();
-        registry = this.tree.ranges;
+        generation = this.tree.generation;
         anchor = this.bridge.renderedPoint(source);
         if (!anchor) { finish(); return; }
         this.tree.preview.focus({ preventScroll: true });

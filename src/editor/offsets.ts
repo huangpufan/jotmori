@@ -1,6 +1,8 @@
 import { Lexer, type Links, type Token } from 'marked';
 import { omittedParagraphPadding } from './safe-marked';
 
+let decoder: HTMLTextAreaElement | undefined;
+
 interface Run { text: string; start: number; end: number }
 
 // The block lexer and textarea normalize line endings. GFM also removes
@@ -72,7 +74,7 @@ export function inlineRuns(source: string, links: Links, tableCell = false): Run
             value = point && point <= 0x10ffff && !(point >= 0xd800 && point <= 0xdfff)
               ? String.fromCodePoint(point) : '\uFFFD';
           } else if (typeof document !== 'undefined') {
-            const decode = document.createElement('textarea');
+            const decode = decoder ??= document.createElement('textarea');
             decode.innerHTML = value;
             value = decode.value;
           }
