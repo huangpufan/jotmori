@@ -27,7 +27,22 @@ function localEdit(md: string, i: number, check: (label: string, fn: () => void)
   const [start, end] = range(el);
   const pos = Math.floor((end - start) / 2);
   const close = el.tagName === 'CODE' && start === end && /^ {0,3}(?:`{3,}|~{3,})[ \t]*(?:\r?\n|$)/.test(md.slice(end));
-  const inserted = close ? 'Z' + (md.slice(0, end).endsWith('\r\n') ? '\r\n' : '\n') : 'Z';
+  let inserted = close ? 'Z' + (md.slice(0, end).endsWith('\r\n') ? '\r\n' : '\n') : 'Z';
+  const cell = start === end && el.classList.contains('table-cell-content') ? el.closest<HTMLTableCellElement>('td,th') : null;
+  if (cell) {
+    const lineStart = md.lastIndexOf('\n', start - 1) + 1;
+    const rawEnd = md.indexOf('\n', start);
+    const row = md.slice(lineStart, rawEnd < 0 ? md.length : rawEnd).replace(/\r$/, '').trimEnd();
+    const pieces = [...row.matchAll(/((?:\\.|[^|\\]|\\$)*)(?:\||$)/g)].filter(m => m[0].length);
+    const opening = row.trimStart().startsWith('|');
+    if (opening) pieces.shift();
+    if (cell.cellIndex >= pieces.length) {
+      const last = pieces.at(-1);
+      const closing = Boolean(last && last[0].length > last[1].length);
+      const sep = closing ? '| ' : opening && !last ? ' ' : ' | ';
+      inserted = sep + '| '.repeat(cell.cellIndex - pieces.length) + 'Z' + (closing ? ' ' : '');
+    }
+  }
   const expected = md.slice(0, start + pos) + inserted + md.slice(start + pos);
   const label = 'leaf ' + i + ' [' + start + ',' + end + ')';
   el.click(); // Bubbles through the editor's leaf resolution and focus path.
