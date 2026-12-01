@@ -1,6 +1,7 @@
 //! File operations run outside the write actor; mutations receive its connection.
 
 mod atomic_fs;
+mod auto_backup;
 mod backup;
 mod export;
 mod hygiene;
@@ -10,6 +11,7 @@ pub use atomic_fs::ExistingFile;
 pub(crate) use atomic_fs::Temp;
 #[cfg(windows)]
 pub use atomic_fs::windows_name_eq;
+pub use auto_backup::{list_backups, run_rolling_backup, BackupEntry};
 pub use backup::{
     hot_backup, hot_backup_with_policy, restore_backup_to_dir, BackupReport, RestoreReport,
 };

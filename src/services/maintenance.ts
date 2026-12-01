@@ -5,14 +5,23 @@ import type { ModalHost } from '../ui/modal-host';
 import { $ } from '../ui/dom';
 
 export class MaintenanceService {
+  private capturedScratchpad?: string;
+
   constructor(private actions: NoteActions, private host: ModalHost, private syncEditor: (session: NoteSession) => void) {}
 
   bindImport(signal: AbortSignal) {
+    $('#export-markdown').addEventListener('click', () => {
+      this.host.menu.close();
+      void this.runExportMarkdown();
+    }, { signal });
     const fileInput = $('#import-file-input') as HTMLInputElement;
     fileInput.addEventListener('change', () => {
       const files = Array.from(fileInput.files ?? []);
       fileInput.value = '';
-      if (files.length) void this.importFileObjects(files, 'create_new');
+      const policy = this.host.mode === 'settings' && this.host.panel.open
+        ? document.querySelector<HTMLSelectElement>('#import-policy')?.value : undefined;
+      if (files.length) void this.importFileObjects(files,
+        policy === 'skip_duplicate' || policy === 'overwrite_by_title' ? policy : 'create_new');
     }, { signal });
     const writing = $('.writing');
     writing.addEventListener('dragover', e => {
@@ -46,6 +55,17 @@ export class MaintenanceService {
     });
   }
 
+  async restoreBackup(path: string) {
+    const t = this.actions.i18n.t;
+    await this.actions.perform(async () => {
+      if (!this.actions.bridge.restoreBackup) return;
+      try {
+        const report = await this.actions.bridge.restoreBackup(path);
+        this.actions.notice(t('backupRestored', { path: report.db_path, count: report.notes_count, sha: report.sha256 }));
+      } catch (error) { throw new Error(t('backupRestoreFailed', { error: String(error) })); }
+    });
+  }
+
   async runExportMarkdown() {
     const t = this.actions.i18n.t;
     await this.actions.perform(async () => {
@@ -71,7 +91,14 @@ export class MaintenanceService {
     });
   }
 
+  async openScratchpad(savedId?: string) {
+    const id = this.capturedScratchpad || savedId;
+    if (id) await this.actions.switchNote(id);
+    else this.actions.notice(this.actions.i18n.t('noScratchpad'));
+  }
+
   receiveScratchpad(updated: Note) {
+    this.capturedScratchpad = updated.id;
     if (this.actions.current?.note.id !== updated.id) {
       if (!this.actions.sessions.get(updated.id)?.needsCheckpoint) this.actions.sessions.delete(updated.id);
       return;
@@ -129,7 +156,10 @@ export class MaintenanceService {
         this.host.closeAll();
         this.actions.activate(note);
       }
-      this.actions.notice(t('importSuccess', { count: report.imported_ids.length }));
+      const conflicts = report.skipped || report.overwritten ? ' · ' + t('importConflicts', {
+        skipped: report.skipped, overwritten: report.overwritten,
+      }) : '';
+      this.actions.notice(t('importSuccess', { count: report.imported_ids.length }) + conflicts);
     });
   }
 

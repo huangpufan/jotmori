@@ -24,6 +24,7 @@ export const catalog = {
   'note.toggleMode': commandText('toggleEditorMode', '源码 预览 Markdown source preview read write'),
   'note.history': commandText('historyCommand', '快照 历史版本 snapshots revisions'),
   'note.trash': commandText('openTrash', '已删除便签 废纸篓 deleted notes recycle bin'),
+  'note.openScratchpad': commandText('openScratchpad', '速记 剪贴板 clipboard jump'),
   'note.exportMarkdown': commandText('exportMarkdown', '导出当前便签 保存文件 md save file'),
   'note.exportZip': commandText('exportZip', '导出全部便签 打包 export all compressed'),
   'note.backup': commandText('backup', '本地备份 数据库副本 backup copy database'),

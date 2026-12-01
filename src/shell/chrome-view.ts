@@ -38,6 +38,7 @@ export class ChromeView {
         <button role="menuitem" id="find">${icon('find')}<span class="menu-label">${t('find')}</span><span class="menu-key">Ctrl+F</span></button>
         <button role="menuitem" id="commands">${icon('command')}<span class="menu-label">${t('commandPalette')}</span><span class="menu-key">Ctrl+Shift+P</span></button><hr/>
         <button role="menuitem" id="history">${icon('history')}<span class="menu-label">${t('history')}</span></button>
+        <button role="menuitem" id="export-markdown">${icon('download')}<span class="menu-label">${t('exportMarkdown')}</span></button>
         <button role="menuitem" id="trash">${icon('trash')}<span class="menu-label">${t('trash')}</span></button>
         <button role="menuitem" id="settings">${icon('settings')}<span class="menu-label">${t('settings')}</span></button><hr/>
         <button role="menuitem" id="delete" class="danger">${icon('trash')}<span class="menu-label">${t('deleteNote')}</span></button>
@@ -98,6 +99,7 @@ export class ChromeView {
       ['#find .menu-label', 'find'],
       ['#commands .menu-label', 'commandPalette'],
       ['#history .menu-label', 'history'],
+      ['#export-markdown .menu-label', 'exportMarkdown'],
       ['#trash .menu-label', 'trash'],
       ['#settings .menu-label', 'settings'],
       ['#delete .menu-label', 'deleteNote'],

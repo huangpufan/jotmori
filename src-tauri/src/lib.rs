@@ -214,6 +214,8 @@ pub fn run() {
             commands::capture_clipboard,
             commands::refresh_tray,
             commands::hot_backup,
+            commands::list_backups,
+            commands::run_auto_backup,
             commands::restore_backup,
             commands::export_note_markdown,
             commands::export_all_zip

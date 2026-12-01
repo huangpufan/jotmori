@@ -1,6 +1,6 @@
 // This entry point is served by Vite only for verification; production uses src/main.ts.
 import { App } from '../src/app';
-import type { Bridge, Note, Request } from '../src/types';
+import type { BackupEntry, BackupReport, Bridge, IntegrityReport, Note, Request } from '../src/types';
 
 const handlers = new Map<string, ((payload: unknown) => void)[]>();
 const state = {
@@ -19,6 +19,11 @@ const state = {
   },
 };
 Object.assign(window, { __test: state });
+
+// Filesystem commands belong to the native host. Keep their fixtures per page while
+// maintenance data requests (including import, integrity and vacuum) use real SQLite.
+const backups = new Map<string, BackupReport>();
+const fixtureSha = '0123456789abcdef'.repeat(4);
 
 const bridge: Bridge = {
   data: async request => {
@@ -77,6 +82,33 @@ const bridge: Bridge = {
   captureClipboard: async () => {
     const text = await navigator.clipboard.readText();
     return bridge.data<{ note: Note; created: boolean }>({ type: 'append_scratchpad', text });
+  },
+  listBackups: async () => Array.from(backups.values(), (report): BackupEntry => ({
+    name: report.path.split('/').at(-1)!, relative_path: report.path,
+    kind: 'manual', bytes: report.bytes, modified_at: 1700000000000,
+  })),
+  hotBackup: async () => {
+    const path = `backups/test-${backups.size + 1}.db`;
+    const stats = await bridge.data<IntegrityReport>({ type: 'integrity_check' });
+    const report = { ...stats, path, bytes: stats.db_bytes, sha256: fixtureSha };
+    backups.set(path, report);
+    return report;
+  },
+  runAutoBackup: async () => null,
+  restoreBackup: async path => {
+    const report = backups.get(path);
+    if (!report) throw new Error('Missing test backup');
+    state.actions.push('restore:' + path);
+    return { db_path: 'restored/test/notes.db', notes_count: report.notes_count,
+      versions_count: report.versions_count, schema_version: 2, sha256: fixtureSha };
+  },
+  exportAllZip: async () => {
+    const stats = await bridge.data<IntegrityReport>({ type: 'integrity_check' });
+    return { path: 'exports/notes.zip', bytes: stats.db_bytes, notes_count: stats.notes_count };
+  },
+  exportNoteMarkdown: async id => {
+    const note = await bridge.data<Note>({ type: 'get_note', id });
+    return { path: 'exports/note.md', bytes: new Blob([note.content]).size, notes_count: 1 };
   },
   refreshTray: async () => {},
   cancelHistorySearch: async () => {},

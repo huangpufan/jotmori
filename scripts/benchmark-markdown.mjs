@@ -19,6 +19,7 @@ export function caseMinimums(extraSeeds = 0) {
     'w1-editor-p0.spec.ts': 14,
     'w2a-editor.spec.ts': 17,
     'v020-features.spec.ts': 5,
+    'w2f3-maintenance.spec.ts': 6,
   };
 }
 

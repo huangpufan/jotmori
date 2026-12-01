@@ -64,7 +64,15 @@ export interface BackupReport {
   foreign_key_ok: boolean;
   sha256: string;
 }
+export interface BackupEntry {
+  name: string;
+  relative_path: string;
+  bytes: number;
+  modified_at: number;
+  kind: 'manual' | 'auto' | 'v1_rollback';
+}
 export interface RestoreReport {
+  sha256: string;
   db_path: string;
   notes_count: number;
   versions_count: number;
@@ -146,6 +154,8 @@ export interface Bridge {
   cancelHistorySearch?(): Promise<void>;
   recallTraceMark?(id: number, stage: 'editor_ready' | 'first_input'): Promise<void>;
   hotBackup?(destPath?: string): Promise<BackupReport>;
+  listBackups?(): Promise<BackupEntry[]>;
+  runAutoBackup?(): Promise<BackupReport | null>;
   restoreBackup?(backupPath: string, targetDir?: string): Promise<RestoreReport>;
   exportNoteMarkdown?(noteId: string, destPath?: string): Promise<ExportReport>;
   exportAllZip?(includeDeleted: boolean, destPath?: string): Promise<ExportReport>;

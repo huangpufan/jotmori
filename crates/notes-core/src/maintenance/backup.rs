@@ -35,6 +35,7 @@ pub struct BackupReport {
 }
 #[derive(Debug, Serialize)]
 pub struct RestoreReport {
+    pub sha256: String,
     pub db_path: PathBuf,
     pub notes_count: i64,
     pub versions_count: i64,
@@ -117,6 +118,17 @@ pub fn hot_backup_with_policy(
     cancel: Option<&AtomicBool>,
     existing: ExistingFile,
 ) -> Result<BackupReport> {
+    verified_backup(src_db, dest_db, pages_per_step, cancel, existing, None)
+}
+
+pub(super) fn verified_backup(
+    src_db: &Path,
+    dest_db: &Path,
+    pages_per_step: i32,
+    cancel: Option<&AtomicBool>,
+    existing: ExistingFile,
+    application_id: Option<u32>,
+) -> Result<BackupReport> {
     let src = Store::open_readonly(src_db)?;
     cancelled(cancel)?;
     protect_source(src_db, dest_db)?;
@@ -125,6 +137,9 @@ pub fn hot_backup_with_policy(
     drop(file);
     let mut dst = Connection::open(&temp.0).map_err(err)?;
     copy_snapshot(&src, &mut dst, pages_per_step, cancel)?;
+    if let Some(id) = application_id {
+        dst.pragma_update(None, "application_id", id).map_err(err)?;
+    }
     let (quick_check, foreign_key_ok) = validate(&dst)?;
     let (notes_count, versions_count) = counts(&dst)?;
     let sqlite_version = scalar(&dst, "SELECT sqlite_version()")?;
@@ -201,11 +216,15 @@ pub fn restore_backup_to_dir(backup_db: &Path, target_dir: &Path) -> Result<Rest
     validate(&staged)?;
     let (notes_count, versions_count) = counts(&staged)?;
     let schema_version = scalar(&staged, "PRAGMA user_version")?;
+    if scalar::<i64>(&staged, "PRAGMA application_id")? == i64::from(super::auto_backup::AUTO_ID) {
+        staged.pragma_update(None, "application_id", 0).map_err(err)?;
+    }
     staged.close().map_err(|(_, e)| err(e))?;
     drop(rollback_cleanup);
+    let sha256 = sha256_reader(File::open(&temp.0).map_err(err)?, None)?;
     publish_new(temp, &db_path)?;
-    Store::open(&db_path)?.settings()?;
     Ok(RestoreReport {
+        sha256,
         db_path,
         notes_count,
         versions_count,

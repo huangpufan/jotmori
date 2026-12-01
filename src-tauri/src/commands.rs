@@ -28,7 +28,17 @@ pub(super) async fn data(
         state.db.request(request).await?
     };
     if bootstrap {
-        state.boot_ready.store(true, Ordering::SeqCst);
+        if !state.boot_ready.swap(true, Ordering::SeqCst) {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    if let Err(error) = run_auto_backup(app.state::<Desktop>()).await {
+                        let _ = app.emit("desktop-error", error);
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+                }
+            });
+        }
         if let Some(notice) = &state.startup_notice {
             let _ = app.emit("desktop-error", notice);
         }
@@ -122,6 +132,27 @@ pub(super) async fn refresh_tray(
     Ok(())
 }
 #[tauri::command]
+pub(super) async fn list_backups(
+    state: State<'_, Desktop>,
+) -> Result<Vec<maintenance::BackupEntry>> {
+    let dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || maintenance::list_backups(&dir))
+        .await
+        .map_err(err)?
+}
+
+#[tauri::command]
+pub(super) async fn run_auto_backup(
+    state: State<'_, Desktop>,
+) -> Result<Option<maintenance::BackupReport>> {
+    let src = state.db.path().to_path_buf();
+    let root = state.data_dir.join("backups");
+    tauri::async_runtime::spawn_blocking(move || maintenance::run_rolling_backup(&src, &root, 7, 4))
+        .await
+        .map_err(err)?
+}
+
+#[tauri::command]
 pub(super) async fn hot_backup(
     state: State<'_, Desktop>,
     dest_path: Option<String>,
@@ -135,6 +166,12 @@ pub(super) async fn hot_backup(
             &format!("jotmori-backup-{}.db", timestamp_suffix()),
             false,
         )?;
+        let data = src.parent().ok_or("缺少数据目录")?.canonicalize().map_err(err)?;
+        // The resolver already anchored the first component (backups) in data.
+        let relative = dest.strip_prefix(data).map_err(err)?;
+        if relative.components().nth(1).is_some_and(|c| c.as_os_str().eq_ignore_ascii_case("auto")) {
+            return Err("auto 目录保留给自动备份".into());
+        }
         maintenance::hot_backup_with_policy(
             &src,
             &dest,

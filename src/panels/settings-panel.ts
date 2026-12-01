@@ -1,3 +1,4 @@
+import { registerWindowCommand } from '../search/commands';
 import { version } from '../../package.json';
 import type { MessageKey } from '../i18n';
 import { DEFAULT_FONT_SIZE, MIN_FONT_SIZE, MAX_FONT_SIZE, type ZoomAction } from '../settings/font-zoom';
@@ -19,7 +20,10 @@ interface Preferences {
 
 export class SettingsPanel {
   constructor(private actions: Pick<NoteActions, 'busy' | 'perform' | 'i18n' | 'bridge'>,
-    private host: ModalHost, private preferences: Preferences, private maintenance: MaintenanceService) {}
+    private host: ModalHost, private preferences: Preferences, private maintenance: MaintenanceService) {
+    registerWindowCommand(document.body, 'note.openScratchpad', () =>
+      maintenance.openScratchpad(preferences.settings?.scratchpad_id));
+  }
 
   openSettings() {
     if (!this.preferences.settings || this.actions.busy) return;
@@ -31,7 +35,15 @@ export class SettingsPanel {
       <fieldset><legend data-label="startup"></legend><label class="check-option"><input id="autostart" type="checkbox"/><span data-label="autostartLabel"></span></label><p class="help" data-label="autostartHelp"></p></fieldset>
       <form id="shortcut-form"><label class="setting-label" for="shortcut-input" data-label="shortcutLabel"></label><div class="shortcut-field"><input id="shortcut-input" aria-describedby="shortcut-help" autocomplete="off" spellcheck="false"/><button id="shortcut-record" class="secondary" type="button" data-label="shortcutRecord"></button><button class="secondary" type="submit" data-label="shortcutApply"></button></div><p id="shortcut-help" class="help" data-label="shortcutRecordHint"></p><p id="shortcut-result" class="help" role="status"></p></form>
       <div class="setting-info"><label class="setting-label" data-label="captureShortcutLabel"></label><div class="shortcut-field"><button id="capture-shortcut-record" class="secondary shortcut-recorder" type="button"></button><button id="capture-shortcut-clear" class="secondary" type="button" data-label="shortcutClear"></button></div><p id="capture-shortcut-result" class="help" role="status"></p></div>
-      <div class="setting-info"><h2 data-label="dataMaintenance"></h2><div class="maintenance-actions"><button id="btn-backup" class="secondary" type="button" data-label="hotBackupBtn"></button><button id="btn-export-zip" class="secondary" type="button" data-label="exportZipBtn"></button><button id="btn-import" class="secondary" type="button" data-label="importFilesBtn"></button><button id="btn-integrity" class="secondary" type="button" data-label="integrityCheckBtn"></button><button id="btn-vacuum" class="secondary" type="button" data-label="vacuumBtn"></button></div><p id="maintenance-result" class="help" role="status"></p></div>
+      <div class="setting-info"><h2 data-label="dataMaintenance"></h2><div class="maintenance-actions"><button id="btn-backup" class="secondary" type="button" data-label="hotBackupBtn"></button><button id="btn-export-zip" class="secondary" type="button" data-label="exportZipBtn"></button><button id="btn-integrity" class="secondary" type="button" data-label="integrityCheckBtn"></button><button id="btn-vacuum" class="secondary" type="button" data-label="vacuumBtn"></button></div>
+        <p class="help" data-label="autoBackupSchedule"></p>
+        <label class="setting-label" for="backup-list" data-label="backupInventory"></label>
+        <select id="backup-list" style="max-width:100%" disabled></select>
+        <button id="btn-restore" class="secondary" type="button" data-label="restoreBackupBtn" disabled></button>
+        <label class="setting-label" for="import-policy" data-label="importPolicy"></label>
+        <select id="import-policy"><option value="create_new" data-label="importCreate"></option><option value="skip_duplicate" data-label="importSkip"></option><option value="overwrite_by_title" data-label="importOverwrite"></option></select>
+        <button id="btn-import" class="secondary" type="button" data-label="importFilesBtn"></button>
+        <p id="maintenance-result" class="help" role="status"></p></div>
       <div class="setting-info"><h2 data-label="localOnlyHeading"></h2><p data-label="localOnlyBody"></p><span class="setting-label" data-label="dataLocation"></span><code id="data-path"></code></div>
       <div class="setting-info"><h2 data-label="tipsHeading"></h2><p data-label="tipsBody"></p><p data-label="tipsShortcuts"></p></div>
       <p class="app-version"></p>
@@ -197,7 +209,39 @@ export class SettingsPanel {
       }
     });
 
-    $('#btn-backup').onclick = () => void this.maintenance.runHotBackup();
+    const list = $<HTMLSelectElement>('#backup-list');
+    const restore = $<HTMLButtonElement>('#btn-restore');
+    const option = (label: string, value: string) => {
+      const el = document.createElement('option');
+      el.textContent = label;
+      el.value = value;
+      return el;
+    };
+    let load = 0;
+    const refreshBackups = async () => {
+      const request = ++load;
+      const selected = list.value;
+      try {
+        const entries = await this.actions.bridge.listBackups?.() ?? [];
+        if (!currentPanel() || request !== load) return;
+        const options = entries.map(entry => {
+          const kind = t(entry.kind === 'manual' ? 'manualBackup' : entry.kind === 'auto' ? 'autoBackup' : 'rollbackBackup');
+          const label = `${kind} · ${this.actions.i18n.formatDate(entry.modified_at)} · ${entry.relative_path} (${(entry.bytes / 1024).toFixed(1)} KB)`;
+          return option(label, entry.relative_path);
+        });
+        list.replaceChildren(...(options.length ? options : [option(t('noBackups'), '')]));
+        if (entries.some(entry => entry.relative_path === selected)) list.value = selected;
+        list.disabled = !entries.length;
+        restore.disabled = list.disabled || !this.actions.bridge.restoreBackup;
+      } catch (error) {
+        if (!currentPanel() || request !== load) return;
+        list.disabled = restore.disabled = true;
+        list.replaceChildren(option(t('backupListFailed', { error: String(error) }), ''));
+      }
+    };
+    void refreshBackups();
+    restore.onclick = () => { if (list.value) void this.maintenance.restoreBackup(list.value); };
+    $('#btn-backup').onclick = () => void this.maintenance.runHotBackup().then(refreshBackups);
     $('#btn-export-zip').onclick = () => void this.maintenance.runExportZip();
     $('#btn-import').onclick = () => { ($('#import-file-input') as HTMLInputElement).click(); };
     $('#btn-integrity').onclick = () => void this.maintenance.runIntegrityCheck();

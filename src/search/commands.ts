@@ -52,6 +52,13 @@ export class CommandRegistry<Extra extends string = never> {
   }
 }
 
+// Panels can contribute handlers after the window's palette has been mounted.
+const windowRegistries = new WeakMap<HTMLElement, Pick<CommandRegistry, 'register'>>();
+
+export function registerWindowCommand(root: HTMLElement, id: CommandId, handler: CommandHandler) {
+  return windowRegistries.get(root)?.register(id, handler);
+}
+
 export class CommandPalette<Extra extends string = never> {
   private view: PaletteDialog;
   private locale: Locale = 'zh';
@@ -67,8 +74,9 @@ export class CommandPalette<Extra extends string = never> {
     if (!event.repeat) this.open();
   };
 
-  constructor(root: HTMLElement, private registry: CommandRegistry<Extra>, locale: Locale = 'zh',
+  constructor(private root: HTMLElement, private registry: CommandRegistry<Extra>, locale: Locale = 'zh',
     private onError?: (error: unknown) => void, private canOpen = () => true, onClose = () => {}) {
+    windowRegistries.set(root, registry);
     this.setLocale(locale);
     this.view = new PaletteDialog(root, this.i18n.t('commandPalette'), () => this.render(), onClose, this.i18n.t('closeFind'));
     document.addEventListener('keydown', this.keyboard, { capture: true, signal: this.listeners.signal });
@@ -98,6 +106,7 @@ export class CommandPalette<Extra extends string = never> {
   close() { this.view.close(); }
 
   destroy() {
+    if (windowRegistries.get(this.root) === this.registry) windowRegistries.delete(this.root);
     this.listeners.abort();
     this.view.destroy();
   }
