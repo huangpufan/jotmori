@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import subprocess
 import signal
-import sys
 import threading
 import tempfile
 
@@ -25,6 +24,7 @@ else:
 folder = tempfile.TemporaryDirectory(prefix='suishouji-ui-')
 lock = threading.Lock()
 driver = None
+closing = False
 
 def start():
     global driver
@@ -35,7 +35,11 @@ def stop():
     if driver:
         if driver.poll() is None:
             driver.terminate()
-            driver.wait(timeout=5)
+            try:
+                driver.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                driver.kill()
+                driver.wait()
         for pipe in (driver.stdin, driver.stdout):
             if pipe:
                 try:
@@ -44,9 +48,20 @@ def stop():
                     pass
         driver = None
 
+def cleanup():
+    global closing
+    with lock:
+        closing = True
+        stop()
+        folder.cleanup()
+
+def exit_on_signal(signum, frame):
+    raise SystemExit(0)
+
+atexit.register(cleanup)
+signal.signal(signal.SIGTERM, exit_on_signal)
+signal.signal(signal.SIGINT, exit_on_signal)
 start()
-atexit.register(stop)
-signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
@@ -74,6 +89,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             value = json.loads(self.rfile.read(length))
             with lock:
+                if closing:
+                    return
                 if self.path == '/__test/control' and value.get('control') in ['reset', 'restart']:
                     stop()
                     if value['control'] == 'reset':
@@ -102,4 +119,5 @@ class Server(http.server.ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-Server(('127.0.0.1', int(os.environ.get('JOTMORI_TEST_BRIDGE_PORT', '1421'))), Handler).serve_forever()
+with Server(('127.0.0.1', int(os.environ.get('JOTMORI_TEST_BRIDGE_PORT', '1421'))), Handler) as server:
+    server.serve_forever()

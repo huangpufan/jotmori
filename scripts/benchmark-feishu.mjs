@@ -7,8 +7,25 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const specFile = 'feishu-doc-benchmark.spec.ts';
+export const specFile = 'feishu-doc-benchmark.spec.ts';
 const fixedSeeds = [1709, 4211, 8077];
+
+// Keep the probe bounded. Only retry setup failures before Playwright was launched.
+export function runPlaywright(args, env) {
+  const command = [process.execPath, 'node_modules/@playwright/test/cli.js', 'test', ...args];
+  const direct = () => spawnSync(command[0], command.slice(1), { env, stdio: 'inherit' });
+  if (process.platform !== 'linux' || env.JOTMORI_NO_NETNS === '1') return direct();
+
+  const namespace = ['-r', '-n', 'bash', '-c'];
+  const probe = spawnSync('unshare', [...namespace, 'ip link set lo up'], { env, timeout: 2000, stdio: 'ignore' });
+  if (probe.status !== 0) return direct();
+
+  const run = spawnSync('unshare', [...namespace, 'ip link set lo up && echo ready >&3 && exec "$@" 3>&-', 'bash', ...command],
+    { env, stdio: ['inherit', 'inherit', 'inherit', 'pipe'] });
+  if (run.signal || run.output?.[3]?.length) return run;
+  console.warn('Network namespace setup failed before Playwright started. Using host loopback.');
+  return direct();
+}
 
 function chooseSeeds(args) {
   if (args.length && (args.length !== 2 || args[0] !== '--explore' || !/^(?:[1-9]|[12]\d|3[0-2])$/.test(args[1]))) {
@@ -116,14 +133,11 @@ async function main() {
     const env = { ...process.env };
     for (const key of Object.keys(env)) if (/^(http|https|all)_proxy$/i.test(key)) delete env[key];
     delete env.JOTMORI_USE_SEEDS;
-    delete env.JOTMORI_TEST_DRIVER_BIN;
     env.NO_PROXY = env.no_proxy = '127.0.0.1,localhost';
     Object.assign(env, { JOTMORI_TEST_UI_PORT: String(ui), JOTMORI_TEST_BRIDGE_PORT: String(bridge),
       JOTMORI_FEISHU_SEEDS: seeds.join(','), PLAYWRIGHT_JSON_OUTPUT_NAME: reportPath });
     if (process.platform === 'linux') Object.assign(env, { DISPLAY: '', WAYLAND_DISPLAY: '' });
-    const run = spawnSync(process.execPath, ['node_modules/@playwright/test/cli.js', 'test',
-      'tests/' + specFile, '--workers=1', '--retries=0', '--reporter=line,json', '--output', join(directory, 'results')],
-    { env, stdio: 'inherit' });
+    const run = runPlaywright(['tests/' + specFile, '--workers=1', '--retries=0', '--reporter=line,json', '--output', join(directory, 'results')], env);
     exitCode = run.status;
     if (run.error || run.signal) errors.push(String(run.error || run.signal));
     report = JSON.parse(await readFile(reportPath, 'utf8'));

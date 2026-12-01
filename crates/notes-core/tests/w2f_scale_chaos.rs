@@ -138,7 +138,10 @@ fn ten_thousand_notes_search_p95_under_50ms() {
         percentile(&times, 95),
         times.last().unwrap()
     );
-    assert!(percentile(&times, 95) <= Duration::from_millis(50));
+    let relax = std::env::var_os("CI").is_none()
+        && std::env::var("JOTMORI_RELAX_PERF").as_deref() == Ok("1");
+    let limit = Duration::from_millis(if relax { 200 } else { 50 });
+    assert!(percentile(&times, 95) <= limit);
 }
 
 #[test]

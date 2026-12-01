@@ -10,7 +10,9 @@ if ! command -v llvm-lib >/dev/null; then
 fi
 if [[ -x .tools/nsis/usr/bin/makensis ]]; then
   mkdir -p .tools/bin
-  ln -sfn ../../scripts/makensis-local.sh .tools/bin/makensis
+  if [[ ! .tools/bin/makensis -ef scripts/makensis-local.sh ]]; then
+    ln -sfnT ../../scripts/makensis-local.sh .tools/bin/makensis
+  fi
   export PATH="$PWD/.tools/bin:$PATH"
 fi
 if [[ -d .tools/linux-deps/usr/lib/x86_64-linux-gnu/pkgconfig ]]; then
@@ -24,6 +26,9 @@ fi
 for required in cargo-xwin llvm-lib llvm-rc clang makensis; do
   command -v "$required" >/dev/null || { echo "Missing build prerequisite: $required" >&2; exit 1; }
 done
-npm ci
+if [[ "${FORCE_NPM_CI:-0}" == 1 || ! -f node_modules/.package-lock.json ]] ||
+   ! cmp -s package-lock.json node_modules/.package-lock.json; then
+  npm ci
+fi
 npm run tauri -- build --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis -- --locked
 node scripts/collect-installer.mjs

@@ -1,4 +1,7 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Page, type TestInfo } from '@playwright/test';
+const screenshotPath = (info: TestInfo, name: string) =>
+  info.config.metadata.updatePublicScreenshots ? `artifacts/${name}` : info.outputPath(name);
+
 const control = async (page: Page, control: string) => {
   const result = await page.request.post('/__test/control', { data: { control } }); expect(result.ok()).toBeTruthy();
 };
@@ -30,13 +33,14 @@ test('Chinese paste, independent undo, switch, hide, cursor, and restart', async
   await expect.poll(() => editor.evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd])).toEqual([2, 5]);
 });
 
-test('delete to recycle bin, restore, preview history, and restore as an undoable revision', async ({ page }) => {
+test('delete to recycle bin, restore, preview history, and restore as an undoable revision', async ({ page }, testInfo) => {
   const editor = page.locator('#editor');
   await editor.fill('第一版\n最初的想法'); await saved(page);
   await expect.poll(() => page.evaluate(() => (window as any).__test.requests.filter((r: any) => r.type === 'snapshot' && r.reason === 'idle').length)).toBe(1);
   await editor.fill('第二版\n补充后的想法'); await saved(page);
   await menu(page, '版本历史');
   await page.locator('.version-row').filter({ hasText: '第一版' }).click(); await expect(page.getByRole('textbox', { name: '版本预览', exact: true })).toHaveValue('第一版\n最初的想法');
+  await page.screenshot({ path: screenshotPath(testInfo, 'history.png') });
   await page.getByRole('button', { name: '恢复这个版本', exact: true }).click(); await expect(editor).toHaveValue('第一版\n最初的想法'); await saved(page);
   await editor.press('Control+z'); await expect(editor).toHaveValue('第二版\n补充后的想法'); await saved(page);
   await menu(page, '删除这篇便签'); await expect(editor).toHaveValue('');
@@ -92,13 +96,13 @@ test('rapid typing reaches the database and save acknowledgements do not move th
   expect(boot.value.active.content).toBe('abcdefghijklmnopqrstuvwxyz0123456789');
 });
 
-test('light, dark, system appearance, keyboard navigation, and minimum window size', async ({ page }) => {
+test('light, dark, system appearance, keyboard navigation, and minimum window size', async ({ page }, testInfo) => {
   const editor = page.locator('#editor'); await editor.fill('留一点空白\n\n今天只记三件事：\n把想法写下来。\n出门走一走。\n给明天留一点期待。'); await saved(page);
   await page.getByRole('button', { name: '置顶', exact: true }).click(); await expect(page.locator('#pin')).toHaveAttribute('aria-pressed', 'true');
-  await page.screenshot({ path: 'artifacts/light.png' });
+  await page.screenshot({ path: screenshotPath(testInfo, 'light.png') });
   await menu(page, '设置'); await page.getByLabel('深色', { exact: true }).check();
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark'); await page.screenshot({ path: 'artifacts/settings-dark.png' });
-  await page.getByRole('button', { name: '返回便签' }).click(); await page.screenshot({ path: 'artifacts/dark.png' });
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark'); await page.screenshot({ path: screenshotPath(testInfo, 'settings-dark.png') });
+  await page.getByRole('button', { name: '返回便签' }).click(); await page.screenshot({ path: screenshotPath(testInfo, 'dark.png') });
   await menu(page, '设置'); await page.getByLabel('跟随系统', { exact: true }).check(); await page.emulateMedia({ colorScheme: 'light' });
   await expect(page.locator('html')).toHaveCSS('color-scheme', 'light'); await page.emulateMedia({ colorScheme: 'dark' }); await expect(page.locator('html')).toHaveCSS('color-scheme', 'dark');
   await expect(page.getByText('登录 Windows 后随手记留在托盘，不打开窗口。')).toBeVisible();
@@ -111,7 +115,7 @@ test('light, dark, system appearance, keyboard navigation, and minimum window si
   await page.setViewportSize({ width: 300, height: 320 }); await editor.press('Control+p');
   await expect(page.getByRole('searchbox')).toBeFocused(); await page.keyboard.press('Escape'); await expect(editor).toBeFocused();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.screenshot({ path: 'artifacts/minimum-size.png' });
+  await page.screenshot({ path: screenshotPath(testInfo, 'minimum-size.png') });
 });
 
 test('a quit request arriving during a note switch runs after that switch finishes', async ({ page }) => {

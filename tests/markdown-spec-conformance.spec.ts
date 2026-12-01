@@ -104,5 +104,7 @@ test('opens both sizes of every T4 stress note within budget and preserves its s
   await writeFile(path, JSON.stringify(samples, null, 2));
   await info.attach('T4 editor open times', { path, contentType: 'application/json' });
   expect(samples).toHaveLength(pathological.classes.length * 2);
-  expect(samples.filter(row => !row.preserved || row.ms >= 500)).toEqual([]);
+  const limit = info.config.metadata.relaxPerf ? 2000 : 500;
+  console.log('T4 slowest editor open: %d ms (limit %d ms)', Math.max(...samples.map(row => row.ms)), limit);
+  expect(samples.filter(row => !row.preserved || row.ms >= limit)).toEqual([]);
 });

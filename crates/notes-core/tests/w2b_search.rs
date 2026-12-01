@@ -363,6 +363,9 @@ fn top_twenty_latency_on_ten_thousand_wal_notes() {
     }
     drop(insert);
     tx.commit().unwrap();
+    let relax = std::env::var_os("CI").is_none()
+        && std::env::var("JOTMORI_RELAX_PERF").as_deref() == Ok("1");
+    let limit = Duration::from_millis(if relax { 200 } else { 50 });
     for (query, step, newest) in [("记录", 1, 9999), ("发票", 500, 9500), ("c++", 500, 9500)] {
         let p = SearchParams {
             limit: Some(20),
@@ -384,6 +387,6 @@ fn top_twenty_latency_on_ten_thousand_wal_notes() {
             "10000 notes, top 20, warm WAL, query={query}, n=40, p50={:?}, p95={p95:?}",
             samples[19]
         );
-        assert!(p95 <= Duration::from_millis(50), "{query} p95 {p95:?}");
+        assert!(p95 <= limit, "{query} p95 {p95:?}");
     }
 }

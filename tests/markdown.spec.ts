@@ -8,7 +8,7 @@ test.beforeEach(async ({ page }) => {
 
 const source = '# 今日计划\n\n第一段 **重要** 内容。\n\n- 买花\n- 散步\n\n> 留一点空白\n\n```ts\nconst x = 1;\n```\n';
 
-test('paste renders Markdown; editing one block preserves neighbors and exact saved source', async ({ page, context }) => {
+test('paste renders Markdown; editing one block preserves neighbors and exact saved source', async ({ page, context }, testInfo) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await page.evaluate(text => navigator.clipboard.writeText(text), source);
   await page.locator('#editor').press('Control+v');
@@ -38,7 +38,10 @@ test('paste renders Markdown; editing one block preserves neighbors and exact sa
   await expect(page.locator('.markdown-block strong')).toHaveText('修改后的较长段落');
   await page.reload();
   await expect(page.locator('.markdown-block strong')).toHaveText('修改后的较长段落');
-  await page.screenshot({ path: 'artifacts/markdown-preview.png' });
+  const path = testInfo.config.metadata.updatePublicScreenshots
+    ? 'artifacts/markdown-preview.png'
+    : testInfo.outputPath('markdown-preview.png');
+  await page.screenshot({ path });
 });
 
 test('whole-document selection, paste replacement and unsafe HTML', async ({ page, context }) => {

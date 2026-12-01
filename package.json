@@ -13,8 +13,11 @@
     "benchmark:markdown": "node scripts/benchmark-markdown.mjs",
     "test:ui": "playwright test",
     "test:data": "cargo test -p notes-core --locked",
-    "check": "npm run build && npm test && npm run test:data",
-    "icons": "node scripts/generate-icons.mjs"
+    "check": "npm run build && npm run check:bundle && npm run check:drift && npm test && npm run test:data",
+    "icons": "node scripts/generate-icons.mjs",
+    "check:bundle": "node scripts/check-bundle-size.mjs",
+    "check:drift": "node scripts/check-drift.mjs",
+    "typecheck:tests": "tsc -p tsconfig.test.json --noEmit"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",
@@ -29,5 +32,8 @@
     "vite": "^7.0.0",
     "vitest": "^3.0.0"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.18.0"
+  }
 }
