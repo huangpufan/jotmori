@@ -1,4 +1,5 @@
 import type { Selection } from '../history';
+import { exceedsPreviewBudget } from './safe-marked';
 import type { EditorCommand } from './types';
 
 export function lineStart(text: string, position: number) {
@@ -117,6 +118,7 @@ export function lineCommand(text: string, selection: Selection, action: LineActi
     const replacement = text.slice(right, rightEnd) + text.slice(leftEnd, right) + text.slice(left, leftEnd);
     return splice(text, left, rightEnd, replacement, kind, within(selection.start), within(selection.end), selection.direction);
   }
+  if (exceedsPreviewBudget(text)) return null;
   const prefix = line.match(/^[ \t]*(?:>[ \t]*)*/)![0];
   const at = from + prefix.length, content = line.slice(prefix.length);
   let removed = '', added = '';

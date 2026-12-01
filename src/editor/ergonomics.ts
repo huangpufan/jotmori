@@ -7,7 +7,7 @@ import type { SelectionBridge } from './selection-bridge';
 import type { RenderTree } from './render-tree';
 import type { CaretGeometry } from './caret-geometry';
 import { Lexer, Tokenizer } from 'marked';
-import { safeMarkedLexer } from './safe-marked';
+import { exceedsPreviewBudget, safeMarkedLexer } from './safe-marked';
 import type { Selection } from '../history';
 import { isSafeExternalUrl } from './links';
 
@@ -146,7 +146,7 @@ export function touchesFence(text: string, start: number, end: number) {
 export function smartEnter(text: string, selection: Selection): EditorCommand | null {
   const { start, end } = selection;
   const from = lineStart(text, start), to = lineEnd(text, start);
-  if (end > to) return null;
+  if (end > to || exceedsPreviewBudget(text)) return null;
   const line = text.slice(from, to);
   if (/^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(line)) return null;
   const list = listPrefix.exec(line);
@@ -165,7 +165,7 @@ export function smartEnter(text: string, selection: Selection): EditorCommand | 
 // no marker of its own, even when an earlier line starts a list or quote.
 export function unwrapPrefix(text: string, caret: number): EditorCommand | null {
   const from = lineStart(text, caret);
-  if (from === caret || touchesFence(text, caret, caret)) return null;
+  if (from === caret || exceedsPreviewBudget(text) || touchesFence(text, caret, caret)) return null;
   const line = text.slice(from, lineEnd(text, caret));
   let start = 0, end = 0;
   while (from + end < caret) {
@@ -235,7 +235,7 @@ export function indentList(text: string, selection: Selection, dedent = false): 
   const to = lineEnd(text, last);
   const lines = text.slice(from, to).split(/(\r\n|[\r\n])/);
   const first = listPrefix.exec(lines[0]);
-  if (!first || touchesFence(text, from, last)) return null;
+  if (!first || exceedsPreviewBudget(text) || touchesFence(text, from, last)) return null;
   const preceding = text.slice(0, from).split(/\r\n|[\r\n]/);
   const width = indentWidth(preceding, first, dedent);
   let at = from, start = selection.start, end = selection.end;
@@ -285,6 +285,7 @@ export function indentList(text: string, selection: Selection, dedent = false): 
 }
 
 export function blockPaste(text: string, selection: Selection, clipboard: string): string | null {
+  if (exceedsPreviewBudget(text)) return null;
   if (!/[\r\n]/.test(clipboard) && !/^ {0,3}(?:#{1,6}(?:[ \t]|$)|>|`{3,}|~{3,})/.test(clipboard)) return null;
   const pasted = clipboard.replace(/\r\n?/g, '\n');
   const blocks = safeMarkedLexer(pasted)?.filter(t => t.type !== 'space');

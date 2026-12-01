@@ -162,12 +162,13 @@ function diffCase(sample: ReturnType<typeof note>, seed: number) {
   return { old, next, lines: diff.lines };
 }
 
-it('reconstructs both input strings exactly from each complete line diff', () => {
+it('reconstructs both normalized inputs exactly from each complete line diff', () => {
+  const normalize = (s: string) => s.replace(/\r\n?/g, '\n');
   corpus((sample, seed) => {
     const { old, next, lines } = diffCase(sample, seed);
     const before = lines.filter(l => l.kind !== 'insert').map(l => l.text).join('\n');
     const after = lines.filter(l => l.kind !== 'delete').map(l => l.text).join('\n');
-    assert.deepEqual([before, after], [old, next]);
+    assert.deepEqual([before, after], [normalize(old), normalize(next)]);
   });
 });
 

@@ -101,7 +101,7 @@ marked.use({ hooks: {
 const maxDepth = 32;
 const maxOpeners = 128;
 
-function exceedsPreviewBudget(source: string) {
+export function exceedsPreviewBudget(source: string) {
   if (source.length < maxDepth) return false;
   // A quote consumes a marker on every fenced line. A list item consumes
   // continuation columns measured from its parent (tabs use four-column stops).
