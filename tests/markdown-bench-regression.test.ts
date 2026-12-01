@@ -11,15 +11,19 @@ import { markedParserDifferenceHTML } from './markdown-parser-differences';
 import { corpus } from './markdown-spec-corpus';
 import { semanticHTML } from './markdown-spec-dom';
 
-const forbidden = 'style,textarea,form,iframe,object,embed,base,meta,applet,script,title,xmp,noembed,noframes,plaintext';
+const forbiddenTags = new Set(('style textarea form iframe object embed base meta applet script title xmp ' +
+  'noembed noframes plaintext button select option optgroup fieldset legend datalist output noscript foreignobject').split(' '));
+const reservedNames = new Set(('location document window body cookie domain createelement getelementbyid innerhtml ' +
+  'eval top parent self frames localstorage sessionstorage constructor __proto__ attributes children forms submit action').split(' '));
 function readingBlock(markdown: string) {
   const block = document.createElement('div');
   sanitizedHTML(block, marked.parse(markdown, { async: false }));
-  expect(block.querySelector(forbidden)).toBeNull();
   for (const el of block.querySelectorAll('*')) {
+    expect(forbiddenTags.has(el.localName.toLowerCase())).toBe(false);
     if (el.localName === 'input') expect(el.matches('input[type="checkbox" i][disabled]')).toBe(true);
     for (const { name, value } of el.attributes) {
-      expect(name).not.toMatch(/^on/i);
+      expect(name).not.toMatch(/^(?:on|(?:style|srcdoc|data-edit-start|data-edit-end|data-source)$)/i);
+      if (name === 'name' || name === 'id') expect(reservedNames.has(value.toLowerCase())).toBe(false);
       if (/^(?:href|xlink:href|src|action|formaction|poster|data|cite|background)$/i.test(name)) {
         expect(value.replace(/[\u0000-\u0020]/g, '')).not.toMatch(/^(?:javascript:|vbscript:|data:(?:text\/html|image\/svg\+xml))/i);
       }
@@ -30,6 +34,9 @@ function readingBlock(markdown: string) {
 
 it.each(security.vectors)('removes unsafe DOM in $id', ({ markdown }) => { readingBlock(markdown); });
 const controls: Record<string, [string, string][]> = {
+  heading: [['h2', 'Station log']],
+  strikethrough: [['del', 'draft']],
+  'safe-image': [['img[src="https://example.org/map.png"][alt="Ridge map"]', '']],
   link: [['a[href="https://example.org/guide"]', 'field guide']],
   emphasis: [['strong', 'pressure'], ['em', 'altitude']],
   code: [['pre > code', '<script>alert(1)</script>']],
@@ -45,8 +52,14 @@ it('filters standalone form controls and preserves both GFM checkbox states', ()
   const block = readingBlock('<input type="text"><input type="submit"><input><input type="checkbox">\n\n- [ ] open\n- [x] done');
   expect([...block.querySelectorAll('input')].map(box => [box.disabled, box.checked])).toEqual([[true, false], [true, true]]);
 });
+it('retains ordinary identifiers and makes reading links non-draggable', () => {
+  const block = readingBlock('<div id="foo" data-edit-start="2" data-edit-end="3" data-source="note">' +
+    '<a name="station" href="#foo">map</a></div>');
+  expect(block.querySelector('#foo a[name="station"][draggable="false"]')?.textContent).toBe('map');
+});
+
 it('keeps the complete T4 population', () => {
-  expect([security.vectors, security.controls, pathological.classes].map(rows => new Set(rows.map(row => row.id)).size)).toEqual([28, 6, 16]);
+  expect([security.vectors, security.controls, pathological.classes].map(rows => new Set(rows.map(row => row.id)).size)).toEqual([48, 9, 25]);
 });
 
 it.each(pathological.classes)('bounds parser and renderer time for $id', spec => {
@@ -74,6 +87,34 @@ function open(source: string) {
 }
 afterEach(() => { document.body.replaceChildren(); vi.unstubAllGlobals(); });
 
+it('toggles strikethrough on a local selection with Ctrl+Shift+S', () => {
+  const source = '# Header\r\n\r\nfirst note';
+  const { host, editor, input } = open(source);
+  host.querySelector<HTMLElement>('p.markdown-leaf')!.click();
+  input.setSelectionRange(0, 5);
+  for (const expected of [source.replace('first', '~~first~~'), source]) {
+    const key = new KeyboardEvent('keydown', { key: 'S', ctrlKey: true, shiftKey: true, cancelable: true, bubbles: true });
+    input.dispatchEvent(key);
+    expect(key.defaultPrevented).toBe(true);
+    expect(editor.text).toBe(expected);
+    expect(input.value.slice(input.selectionStart, input.selectionEnd)).toBe('first');
+  }
+});
+
+it('clamps a cross-block caret to the shorter neighbor and preserves raw line endings', () => {
+  const source = '# Header\r\n\r\nXYZ';
+  const { host, editor, input } = open(source);
+  input.scrollIntoView = () => {};
+  host.querySelector<HTMLElement>('h1.markdown-leaf')!.click();
+  input.setSelectionRange(6, 6);
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+  expect([input.value, input.selectionStart]).toEqual(['XYZ', 3]);
+  input.setSelectionRange(0, 0);
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+  expect([input.value, input.selectionStart]).toEqual(['Header', 0]);
+  expect(editor.text).toBe(source);
+});
+
 it('preserves cell padding, frontmatter, escaped pipes and mixed line endings on a local edit', () => {
   const source = '---\r\ntitle: Fruit\r\n---\n\n| Item | Qty |\r\n| --- | --- |\r\n| Pear \\| Apple |  |\r\n\nAfter.\n';
   const { host, editor, input } = open(source);
@@ -100,7 +141,13 @@ it('keeps extreme nesting editable with its literal source and original newline 
 });
 
 it('preserves fenced literals and ordinary balanced inline formatting', () => {
-  for (const source of ['```md\n' + '*_a '.repeat(2000) + '\n```', '**word** '.repeat(300)]) {
+  for (const source of [
+    '**word** '.repeat(300),
+    '**word**, '.repeat(300),
+    '\t' + '*a '.repeat(300),
+    '```md\n' + '*_a '.repeat(2000) + '\n```',
+    ['   ~~~~', '*a '.repeat(300), '~~~', '*a '.repeat(300), '~~~~'].join('\r\n'),
+  ]) {
     expect(safeMarkedLexer(source)).toEqual(marked.lexer(source));
   }
 });

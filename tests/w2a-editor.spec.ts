@@ -116,11 +116,14 @@ test('vertical arrows stay in a wrapped paragraph until its visual boundary', as
   await select(page, 1);
   await field.press('ArrowUp');
   await expect(field).toHaveValue('前文');
+  expect(await field.evaluate((el: HTMLTextAreaElement) => el.selectionStart)).toBe(1);
   await field.press('ArrowDown');
   await expect(field).toHaveValue(body);
+  expect(await field.evaluate((el: HTMLTextAreaElement) => el.selectionStart)).toBe(1);
   await select(page, body.length - 1);
   await field.press('ArrowDown');
   await expect(field).toHaveValue('后文');
+  expect(await field.evaluate((el: HTMLTextAreaElement) => el.selectionStart)).toBe(2);
 });
 
 for (const marker of ['10) ', '- [x] ']) {
@@ -152,7 +155,7 @@ test('native formatting, URL paste, indent and dedent use one event pair each', 
   const field = page.locator('#editor');
   await page.locator('.markdown-document').focus(); await page.keyboard.press('Control+a');
   const result = () => page.evaluate(() => ({ text: window.w2a.editor.text, events: window.w2a.events.splice(0) }));
-  for (const [key, marker] of [['Control+b', '**'], ['Control+i', '*'], ['Control+e', '`'], ['Control+Shift+x', '~~']]) {
+  for (const [key, marker] of [['Control+b', '**'], ['Control+i', '*'], ['Control+e', '`'], ['Control+Shift+x', '~~'], ['Control+Shift+s', '~~']]) {
     await select(page, 2, 7);
     await page.keyboard.press(key);
     expect(await result()).toEqual({ text: '- ' + marker + 'first' + marker + '\n- last', events: ['beforeinput', 'input'] });

@@ -20,6 +20,15 @@
     { "id": "autolink-parens", "title": "GFM autolink trailing balanced punctuation", "small_n": 250, "large_n": 2000, "kind": "autolink-parens" },
     { "id": "setext-underline", "title": "Long Setext heading underline", "small_n": 500, "large_n": 4000, "kind": "setext-underline" },
     { "id": "backslash-escapes", "title": "Repeated backslash escapes", "small_n": 500, "large_n": 4000, "kind": "repeat", "unit": "\\*", "suffix": "" },
-    { "id": "entity-flood", "title": "Repeated HTML character entities", "small_n": 500, "large_n": 4000, "kind": "repeat", "unit": "&amp;", "suffix": "" }
+    { "id": "entity-flood", "title": "Repeated HTML character entities", "small_n": 500, "large_n": 4000, "kind": "repeat", "unit": "&amp;", "suffix": "" },
+    {"id": "nested-underscore-emphasis", "title": "Repeated underscore emphasis openers", "small_n": 32, "large_n": 160, "kind": "repeat", "unit": "_a ", "suffix": "end"},
+    {"id": "wide-pipe-table-cols", "title": "GFM table with a growing column count", "small_n": 16, "large_n": 128, "kind": "wide-table"},
+    {"id": "autolink-domain-storm", "title": "Distinct dotted GFM autolinks in prose", "small_n": 16, "large_n": 128, "kind": "domains"},
+    {"id": "mixed-container-nesting", "title": "Alternating quote and list containers", "small_n": 4, "large_n": 24, "kind": "repeat", "unit": "> - ", "suffix": "leaf"},
+    {"id": "footnote-ref-storm", "title": "Paired and unresolved footnote references", "small_n": 16, "large_n": 128, "kind": "footnotes"},
+    {"id": "entity-decode-storm", "title": "Alternating numeric and named character references", "small_n": 32, "large_n": 256, "kind": "repeat", "unit": "&#x30;&lt;", "suffix": ""},
+    {"id": "unclosed-html-tag-attrs", "title": "Incomplete start tag with a growing attribute list", "small_n": 16, "large_n": 128, "kind": "open-attributes"},
+    {"id": "cjk-emphasis-storm", "title": "Emphasis beside full-width punctuation", "small_n": 32, "large_n": 256, "kind": "repeat", "unit": "（*北*）、_南_。", "suffix": ""},
+    {"id": "nested-link-brackets", "title": "Nested labels with inline destinations", "small_n": 8, "large_n": 64, "kind": "nested-links"}
   ]
 }

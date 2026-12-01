@@ -1,27 +1,47 @@
 import { safeMarkedLexer } from './safe-marked';
 import DOMPurify from 'dompurify';
 
-export function sanitizedFragment(html: string) {
-  const fragment = DOMPurify.sanitize(html, {
-    RETURN_DOM_FRAGMENT: true,
-    FORBID_TAGS: ['style', 'textarea', 'form', 'iframe', 'object', 'embed', 'base', 'meta',
-      'applet', 'script', 'title', 'xmp', 'noembed', 'noframes', 'plaintext'],
-  });
-  for (const input of fragment.querySelectorAll('input')) {
-    if (input.type !== 'checkbox' || !input.disabled) input.remove();
+const readingOptions = {
+  RETURN_DOM_FRAGMENT: true as const,
+  FORBID_TAGS: ['style', 'textarea', 'form', 'iframe', 'object', 'embed', 'base', 'meta',
+    'applet', 'script', 'title', 'xmp', 'noembed', 'noframes', 'plaintext', 'button', 'select',
+    'option', 'optgroup', 'fieldset', 'legend', 'datalist', 'output', 'noscript', 'foreignobject'],
+  FORBID_ATTR: ['style', 'srcdoc', 'data-edit-start', 'data-edit-end', 'data-source'],
+};
+
+const reservedNames = new Set([
+  'location', 'document', 'window', 'body', 'cookie', 'domain', 'createelement', 'getelementbyid',
+  'innerhtml', 'eval', 'top', 'parent', 'self', 'frames', 'localstorage', 'sessionstorage',
+  'constructor', '__proto__', 'attributes', 'children', 'forms', 'submit', 'action',
+]);
+
+// Tests and external benchmarks can supply a purifier bound to their own DOM.
+export function sanitizeReadingFragment(html: string, purifier = DOMPurify) {
+  const fragment = purifier.sanitize(html, readingOptions);
+  // NodeIterator tolerates removals. Its document may belong to an injected DOM.
+  const elements = fragment.ownerDocument.createNodeIterator(fragment, 1 /* SHOW_ELEMENT */);
+  for (let node = elements.nextNode(); node; node = elements.nextNode()) {
+    const el = node as Element;
+    if (el.localName === 'input' && !el.matches('input[type="checkbox" i][disabled]')) {
+      el.remove();
+      continue;
+    }
+    if (el.localName === 'a') el.setAttribute('draggable', 'false');
+    if (!el.hasAttributes()) continue;
+    for (const attr of ['id', 'name']) {
+      const value = el.getAttribute(attr);
+      if (value && reservedNames.has(value.toLowerCase())) el.removeAttribute(attr);
+    }
   }
-  // Unwrapping a forbidden element can leave adjacent text nodes. Restore
-  // the text boundaries of a browser-parsed HTML fragment.
+  // Unwrapped elements can leave adjacent text nodes in a single source range.
   fragment.normalize();
   return fragment;
 }
 
+export { sanitizeReadingFragment as sanitizedFragment };
+
 export function sanitizedHTML(block: HTMLElement, html: string) {
-  block.replaceChildren(sanitizedFragment(html));
-  for (const el of block.querySelectorAll<HTMLElement>('[data-edit-start],[data-edit-end],[data-source]')) {
-    delete el.dataset.editStart; delete el.dataset.editEnd; delete el.dataset.source;
-  }
-  block.querySelectorAll('a').forEach(link => { link.draggable = false; });
+  block.replaceChildren(sanitizeReadingFragment(html));
 }
 
 // Inspect the tree builder at a token boundary without attaching unsanitized

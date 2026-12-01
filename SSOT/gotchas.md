@@ -6,9 +6,11 @@
 
 探活成功后出现 `ECONNRESET`，还要看测试桥响应。桥在 HTTP/1.1 的健康检查和成功数据响应中显式返回 `Connection: close`，避免客户端复用已关闭的连接。改桥或另写测试入口时保留这一条件，再查真实保存路径。[测试桥](../tests/server.py)（`34524b5`）
 
+在 WSL2 宿主机同时运行大量会创建/销毁网络命名空间的无关进程时，Chromium 可能因收到宿主机 Netlink 变更而中止回环请求并报 `net::ERR_NETWORK_CHANGED`。可在隔离回环命名空间内执行基准（`unshare -r -n bash -c 'ip link set lo up && ...'`），无需改动任何测试超时或断言。
+
 ## 阅读区混入表单控件
 
-原始 Markdown 可包含 `<textarea>` 或 `<form>`。如果它们留在阅读 DOM，笔记作者就能插入一个看似编辑器原生输入区的控件。清理时移除 form、textarea，并在 input 中只保留禁用的 checkbox。校验时既要检查危险元素、事件属性和危险地址被清除，也要检查普通格式、代码字面量及 GFM 禁用复选框能保留；全删会让安全用例失去意义。产品的任务切换由编辑器处理。[清理入口](../src/editor/html.ts) · [反例与保留样本](../tests/markdown-bench-regression.test.ts)
+原始 Markdown 可包含 `<textarea>` 或 `<form>`。如果它们留在阅读 DOM，笔记作者就能插入一个看似编辑器原生输入区的控件。阅读区会移除外来按钮、选择框等表单控件，input 仅保留禁用的 checkbox。内联样式、编辑器源范围属性和可能遮蔽 DOM 名称的保留 id/name 也要清除，普通锚点应保留。基准可调用生产入口 `sanitizeReadingFragment(html, purifier)`，传入绑定到测试 DOM 的 DOMPurify 实例。校验时既要检查危险元素、事件属性和危险地址被清除，也要检查普通格式、代码字面量及 GFM 禁用复选框能保留；全删会让安全用例失去意义。产品的任务切换由编辑器处理。[清理入口](../src/editor/html.ts) · [反例与保留样本](../tests/markdown-bench-regression.test.ts)
 
 ## 极深嵌套使窗口失去响应
 

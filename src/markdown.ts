@@ -111,7 +111,7 @@ export class MarkdownEditor {
       } else if ((e.ctrlKey || e.metaKey) && !e.altKey) {
         const key = e.key.toLowerCase();
         const shortcuts: Partial<Record<string, InlineFormat>> = { b: '**', i: '*', e: '`' };
-        const marker = e.shiftKey ? (key === 'x' ? '~~' : undefined) : shortcuts[key];
+        const marker = e.shiftKey ? (key === 'x' || key === 's' ? '~~' : undefined) : shortcuts[key];
         if (marker) command = toggleFormat(this.text, this.getSelection(), marker);
         if (!e.shiftKey && key === 'k') command = insertLink(this.text, this.getSelection());
       }
@@ -544,7 +544,7 @@ export class MarkdownEditor {
     for (let i = current + (down ? 1 : -1); i >= 0 && i < leaves.length; i += down ? 1 : -1) {
       const leaf = leaves[i];
       if (leaf.classList.contains('markdown-blank-line')) continue;
-      this.activateLeaf(leaf, down ? 0 : this.ranges.get(leaf)!.source.length);
+      this.activateLeaf(leaf, Math.min(caret, this.ranges.get(leaf)!.source.length));
       this.revealClickedCaret(down ? this.preview.getBoundingClientRect().bottom : this.preview.getBoundingClientRect().top);
       this.input.scrollIntoView({ block: 'nearest' });
       return true;

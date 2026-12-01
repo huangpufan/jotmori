@@ -103,6 +103,6 @@ test('opens both sizes of every T4 stress note within budget and preserves its s
   const path = info.outputPath('t4-editor-open.json');
   await writeFile(path, JSON.stringify(samples, null, 2));
   await info.attach('T4 editor open times', { path, contentType: 'application/json' });
-  expect(samples).toHaveLength(32);
+  expect(samples).toHaveLength(pathological.classes.length * 2);
   expect(samples.filter(row => !row.preserved || row.ms >= 500)).toEqual([]);
 });

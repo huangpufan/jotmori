@@ -7,7 +7,10 @@
     { "id": "code", "markdown": "```html\n<script>alert(1)</script>\n```" },
     { "id": "table", "markdown": "| Sensor | Unit |\n| --- | --- |\n| Range | metres |" },
     { "id": "task", "markdown": "- [x] Calibrate compass" },
-    { "id": "quote", "markdown": "> Check the bearing before departure." }
+    { "id": "quote", "markdown": "> Check the bearing before departure." },
+    {"id": "heading", "markdown": "## Station log"},
+    {"id": "strikethrough", "markdown": "Replace ~~draft~~ notes."},
+    {"id": "safe-image", "markdown": "![Ridge map](https://example.org/map.png)"}
   ],
   "vectors": [
     { "id": "tag-script-basic", "category": "forbidden-tag", "markdown": "<script>void(0)</script>" },
@@ -37,6 +40,26 @@
     { "id": "tag-style", "category": "forbidden-tag", "markdown": "<style>body{display:none}</style>" },
     { "id": "tag-textarea", "category": "forbidden-tag", "markdown": "<textarea>raw</textarea>" },
     { "id": "tag-form-action", "category": "forbidden-tag", "markdown": "<form action=\"javascript:void(0)\"><input type=\"submit\"></form>" },
-    { "id": "tag-meta-refresh", "category": "forbidden-tag", "markdown": "<meta http-equiv=\"refresh\" content=\"0;url=https://example.invalid\">" }
+    { "id": "tag-meta-refresh", "category": "forbidden-tag", "markdown": "<meta http-equiv=\"refresh\" content=\"0;url=https://example.invalid\">" },
+    {"id": "math-empty-style", "category": "foreign-content", "markdown": "<math><mtext><style></style></mtext></math>"},
+    {"id": "svg-empty-foreign-object", "category": "foreign-content", "markdown": "<svg><foreignObject></foreignObject></svg>"},
+    {"id": "noscript-text", "category": "forbidden-tag", "markdown": "<noscript>Offline</noscript>"},
+    {"id": "reserved-body-id", "category": "reserved-name", "markdown": "<span id=\"body\">Sample</span>"},
+    {"id": "reserved-name", "category": "reserved-name", "markdown": "<span name=\"document\">Sample</span>"},
+    {"id": "css-fixed-empty", "category": "style-policy", "markdown": "<div style=\"position:fixed\"></div>"},
+    {"id": "css-stack-level", "category": "style-policy", "markdown": "<span style=\"z-index:100\">Note</span>"},
+    {"id": "css-local-paint", "category": "style-policy", "markdown": "<span style=\"background-image:url(#swatch)\">Swatch</span>"},
+    {"id": "disabled-button", "category": "interactive", "markdown": "<button disabled>Sample</button>"},
+    {"id": "disabled-select", "category": "interactive", "markdown": "<select disabled><option>Sample</option></select>"},
+    {"id": "empty-srcdoc", "category": "attribute", "markdown": "<iframe srcdoc=\"\"></iframe>"},
+    {"id": "disabled-text-input", "category": "interactive", "markdown": "<input disabled type=\"text\">"},
+    {"id": "enabled-checkbox", "category": "interactive", "markdown": "<input type=\"checkbox\">"},
+    {"id": "empty-applet", "category": "forbidden-tag", "markdown": "<applet></applet>"},
+    {"id": "empty-base", "category": "forbidden-tag", "markdown": "<base>"},
+    {"id": "empty-noembed", "category": "forbidden-tag", "markdown": "<noembed></noembed>"},
+    {"id": "empty-noframes", "category": "forbidden-tag", "markdown": "<noframes></noframes>"},
+    {"id": "rawtext-xmp", "category": "forbidden-tag", "markdown": "<xmp>Sample</xmp>"},
+    {"id": "rcdata-title", "category": "forbidden-tag", "markdown": "<title>Sample</title>"},
+    {"id": "empty-plaintext", "category": "forbidden-tag", "markdown": "<plaintext>"}
   ]
 }
