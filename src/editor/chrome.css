@@ -1,7 +1,7 @@
-.markdown-document[data-mode="reading"] li input[type="checkbox"]:disabled { pointer-events: none; }
-.markdown-document li:has(> input[type="checkbox"]) { list-style: none; }
-.markdown-document li > input[type="checkbox"] { margin: 0 6px 0 0; vertical-align: -1px; }
-.markdown-document li > input[type="checkbox"] + span.markdown-leaf:not(:has(#editor)) { display: inline; }
+.markdown-document li input[type="checkbox"]:disabled { pointer-events: none; }
+.markdown-document li:has(> input[type="checkbox"], > p:first-child > input[type="checkbox"]) { list-style: none; }
+.markdown-document :is(li, li > p:first-child) > input[type="checkbox"] { margin: 0 6px 0 0; vertical-align: -1px; }
+.markdown-document :is(li, li > p:first-child) > input[type="checkbox"] + span.markdown-leaf:not(:has(#editor)) { display: inline; }
 
 .markdown-document[data-ctrl-hint]::after {
   content: attr(data-ctrl-hint); position: absolute; inset-inline-end: 10px; inset-block-end: 8px;

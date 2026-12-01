@@ -1,6 +1,8 @@
 import { marked, type Token, type Tokens, type TokensList, type Links } from 'marked';
+import type { Selection } from '../history';
 import { icon } from '../icons';
 import { safeMarkedLexer } from './safe-marked';
+import { taskCheckboxSelector } from './task-toggle';
 import { sourceMap } from './offsets';
 import { blankLine, blockSelectors, consumeRawBlock, containerOffsets, fenceContinuation, markChildBlock, markInlineLines, markQuote } from './quote';
 import { openHTMLContext, sanitizedHTML } from './html';
@@ -15,12 +17,31 @@ export class RenderTree {
   text = '';
   private blockOffsets = new WeakMap<Token, { start: number; end: number }>();
   readonly fences = new WeakMap<HTMLElement, { continuation: string; empty: boolean }>();
+  private missingCells = new WeakMap<HTMLElement, { before: string; after: string }>();
   private copyLabels = new WeakMap<HTMLButtonElement, CopyLabel>();
   private copyTimers = new Set<ReturnType<typeof setTimeout>>();
 
   constructor(readonly input: HTMLTextAreaElement, readonly preview: HTMLElement,
-    private registry: { readonly text: string; ranges: WeakMap<HTMLElement, SourceRange>; links: Links },
-    private labels: MarkdownEditorLabels, private signal: AbortSignal) {}
+    private registry: { readonly text: string; readonly composing: boolean; ranges: WeakMap<HTMLElement, SourceRange>; links: Links;
+      getSelection(): Selection; resumeAt(selection: Selection): void },
+    private labels: MarkdownEditorLabels, private signal: AbortSignal) {
+    const materialize = () => {
+      const leaf = input.parentElement;
+      const cell = leaf && this.missingCells.get(leaf);
+      if (!cell || !input.value) return;
+      const { selectionStart, selectionEnd, selectionDirection } = input;
+      input.setRangeText(cell.after, input.value.length, input.value.length);
+      input.setRangeText(cell.before, 0, 0);
+      input.setSelectionRange(cell.before.length + selectionStart, cell.before.length + selectionEnd, selectionDirection);
+      // Rebind the textarea to the actual cell. History observes the separators
+      // and the typed content together in the original input event.
+      registry.resumeAt(registry.getSelection());
+    };
+    input.addEventListener('input', e => {
+      if (!registry.composing && !(e as InputEvent).isComposing) materialize();
+    }, { signal });
+    input.addEventListener('compositionend', materialize, { signal });
+  }
 
   resolveEditBlock(start: number, end: number, caret: number, target: HTMLElement | undefined, rerender?: () => void) {
     const sameRange = (el: HTMLElement, from: number, to: number) => {
@@ -165,7 +186,7 @@ export class RenderTree {
   }
   private itemBlocks(owner: HTMLElement, task: boolean) {
     const blocks: HTMLElement[] = [];
-    const checkbox = task ? owner.querySelector(':scope > input, :scope > p:first-child > input:first-child') : null;
+    const checkbox = task ? owner.querySelector(taskCheckboxSelector) : null;
     let separator = checkbox?.nextSibling;
     if (separator instanceof Text && separator.data.startsWith(' ')) separator.splitText(1);
     else separator = null;
@@ -211,7 +232,7 @@ export class RenderTree {
           return marker + (item.task ? line.slice(marker).match(/^[ \t]*\[[ xX]\]/)?.[0].length ?? 0 : 0);
         };
         if (item.task) {
-          const box = owner.querySelector<HTMLInputElement>(':scope > input[type=checkbox], :scope > p:first-child > input[type=checkbox]');
+          const box = owner.querySelector<HTMLInputElement>(taskCheckboxSelector);
           const marker = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\[/.exec(item.raw);
           if (box && marker) mark(box, base + marker[0].length, base + marker[0].length + 1);
         }
@@ -303,24 +324,35 @@ export class RenderTree {
       const quote = block.querySelector<HTMLElement>('blockquote');
       if (quote) markQuote(quote, token as Tokens.Blockquote, mark, markChild);
     } else if (type === 'table') {
-      const domRows = block.querySelectorAll('tr');
+      const domRows = block.querySelectorAll<HTMLTableRowElement>(':scope > table > :is(thead, tbody) > tr');
       const rows = raw.split('\n'); let rowOffset = 0; let domRow = 0;
       for (let i = 0; i < rows.length; i++) {
         const line = rows[i];
         if (i === 1) { rowOffset += line.length + 1; continue; }
-        const cells = domRows[domRow++]?.querySelectorAll<HTMLElement>('th,td');
+        const cells = domRows[domRow++]?.cells;
         if (cells) {
           // Keep empty columns in the index and only split on unescaped pipes.
-          const pieces = [...line.matchAll(/((?:\\.|[^|\\]|\\$)*)(?:\||$)/g)].filter(m => m[0].length);
-          if (line.trimStart().startsWith('|')) pieces.shift();
-          pieces.slice(0, cells.length).forEach((piece, index) => {
-            const cell = piece[1];
-            const content = cell.trim();
-            const padding = content ? cell.length - cell.trimStart().length : Math.ceil(cell.length / 2);
-            const from = rowOffset + piece.index! + padding;
+          const row = line.trimEnd();
+          const pieces = [...row.matchAll(/((?:\\.|[^|\\]|\\$)*)(?:\||$)/g)].filter(m => m[0].length);
+          const opening = row.trimStart().startsWith('|');
+          if (opening) pieces.shift();
+          const last = pieces.at(-1);
+          const closing = last && last[0].length > last[1].length;
+          const insertion = rowOffset + row.length - (closing ? 1 : 0);
+          Array.from(cells).forEach((cell, index) => {
             const leaf = document.createElement('span'); leaf.className = 'table-cell-content';
-            leaf.append(...cells[index].childNodes); cells[index].append(leaf);
-            mark(leaf, from, from + content.length);
+            leaf.append(...cell.childNodes); cell.append(leaf);
+            const piece = pieces[index];
+            if (piece) {
+              const rawCell = piece[1], content = rawCell.trim();
+              const padding = content ? rawCell.length - rawCell.trimStart().length : Math.ceil(rawCell.length / 2);
+              const from = rowOffset + piece.index + padding;
+              mark(leaf, from, from + content.length);
+            } else {
+              const separator = closing ? '| ' : opening && !last ? ' ' : ' | ';
+              this.missingCells.set(leaf, { before: separator + '| '.repeat(index - pieces.length), after: closing ? ' ' : '' });
+              mark(leaf, insertion, insertion);
+            }
           });
         }
         rowOffset += line.length + 1;

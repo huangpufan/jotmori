@@ -81,19 +81,25 @@ export function paintMatches(view: PaintView, matches: FindMatch[], active: numb
   const ranges = new Map<number, Range>();
   if (view.mode === 'reading' && matches.length) {
     const budget = view.find.truncated ? TRUNCATED_FIND_HIGHLIGHTS : MAX_FIND_HIGHLIGHTS;
-    let index = Math.max(0, Math.min(active - budget / 2, matches.length - budget));
-    const limit = Math.min(matches.length, index + budget);
+    const first = Math.max(0, Math.min(active - budget / 2, matches.length - budget));
+    const limit = Math.min(matches.length, first + budget);
     const leaves = view.preview.getElementsByClassName('markdown-leaf');
-    for (let n = 0; index < limit; n++) {
+    let complete = 0;
+    for (let n = 0; complete < limit - first; n++) {
       const leaf = leaves.item(n) as HTMLElement | null;
       if (!leaf) break;
       const source = view.ranges.get(leaf);
       if (!source) continue;
       const { start, end } = source;
-      if (start >= matches[limit - 1].end) break;
-      while (index < limit && matches[index].end <= start) index++;
-      if (index >= limit) break;
-      if (matches[index].start >= end) continue;
+      if (start >= matches[limit - 1].end || end <= matches[first].start) continue;
+      // HTML table foster parenting can move a later source leaf ahead of an earlier one.
+      let index = first, high = limit;
+      while (index < high) {
+        const mid = (index + high) >>> 1;
+        if (matches[mid].end <= start) index = mid + 1;
+        else high = mid;
+      }
+      if (index === limit || matches[index].start >= end) continue;
       const runs = offsetRuns(leaf, source.source, view.links);
       const walker = document.createTreeWalker(leaf, NodeFilter.SHOW_TEXT);
       let node = walker.nextNode() as Text | null, base = 0;
@@ -110,6 +116,7 @@ export function paintMatches(view: PaintView, matches: FindMatch[], active: numb
         // Several rendered leaves may contribute to a single source match.
         let range = ranges.get(i);
         if (!range) {
+          if (start <= matches[i].start && end >= matches[i].end) complete++;
           range = document.createRange();
           // Start on the leaf instead of comparing each endpoint to the document root.
           range.selectNodeContents(a.node);

@@ -86,14 +86,19 @@ export class FindReplaceController extends EventTarget {
     const pattern = literalPattern(query, options);
     const first = pattern.exec(text);
     if (!first) return 0;
-    let end = pattern.lastIndex, count = 1, body = replacement;
+    let end = pattern.lastIndex, count = 1;
+    const body = [replacement];
     let match;
     while ((match = pattern.exec(text)) !== null) {
-      body += text.slice(end, match.index) + replacement;
+      body.push(text.slice(end, match.index), replacement);
       end = pattern.lastIndex;
       count++;
     }
-    return this.editor.replaceRange(first.index, end, body) ? count : 0;
+    const previous = this.matches;
+    if (!this.editor.replaceRange(first.index, end, body.join(''))) return 0;
+    // The editor may have refreshed synchronously from its input event.
+    if (this.matches === previous) this.refresh();
+    return count;
   }
   replaceAll(replacement: string) { return this.replaceAllMatches(this.query, replacement, this.options); }
 }
@@ -127,7 +132,10 @@ export function createFindBar(host: HTMLElement, controller: FindReplaceControll
   bar.append(query, status, dismiss, label, previous, next, replaceRow);
   host.append(bar);
   const i18n = createI18n(options.locale ?? 'zh-CN');
+  const noMatches: Record<ResolvedLocale, string> = { 'zh-CN': '没有匹配项', 'en-US': 'No matches' };
+  let counterNumber: Intl.NumberFormat;
   function setLocale(locale: ResolvedLocale) {
+    counterNumber = new Intl.NumberFormat(locale, { useGrouping: false });
     i18n.setSetting(locale);
     const t = i18n.t;
     bar.setAttribute('aria-label', t('findPlaceholder'));
@@ -141,18 +149,26 @@ export function createFindBar(host: HTMLElement, controller: FindReplaceControll
     replace.textContent = t('replaceOne');
     all.textContent = t('replaceAll');
     dismiss.textContent = t('closeFind');
+    update();
+  }
+  function update() {
+    const total = controller.matches.length;
+    const matchCounter = `${counterNumber.format(controller.index + 1)} / ${counterNumber.format(total)}${controller.truncated ? '+' : ''}`;
+    status.value = !controller.query ? '' : total ? matchCounter : noMatches[i18n.getLocale()];
+    previous.disabled = next.disabled = replace.disabled = all.disabled = !total;
   }
   setLocale(i18n.getLocale());
-  const update = () => {
-    const total = controller.matches.length;
-    status.value = `${controller.index + 1} / ${total}${controller.truncated ? '+' : ''}`;
-    previous.disabled = next.disabled = replace.disabled = all.disabled = !total;
-  };
   const search = () => { controller.search(query.value, { caseSensitive: casing.checked }); controller.reveal(); };
-  query.oninput = search; casing.onchange = search;
+  let composing = false;
+  query.addEventListener('compositionstart', () => { composing = true; });
+  query.addEventListener('compositionend', () => { composing = false; if (!bar.hidden) search(); });
+  query.oninput = event => {
+    if (!composing && !(event as InputEvent).isComposing && query.value !== controller.query) search();
+  };
+  casing.onchange = search;
   bar.onsubmit = event => { event.preventDefault(); controller.move(1); };
   bar.onkeydown = event => {
-    if (event.isComposing) return;
+    if (composing || event.isComposing) return;
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); }
     if (event.key === 'Enter' && event.target instanceof HTMLInputElement && event.target.type === 'text') {
       event.preventDefault();

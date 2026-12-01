@@ -4,6 +4,7 @@ export class FindHighlights {
   private overlay?: HTMLDivElement;
   private observer?: ResizeObserver;
   private redraw?: () => void;
+  private frame?: number;
   active?: Range;
 
   constructor(private preview: HTMLElement) {}
@@ -15,6 +16,8 @@ export class FindHighlights {
     if (this.redraw) this.preview.removeEventListener('scroll', this.redraw);
     this.observer = undefined;
     this.redraw = undefined;
+    if (this.frame !== undefined) cancelAnimationFrame(this.frame);
+    this.frame = undefined;
     this.overlay?.remove();
     this.active = ranges.find(r => r.active)?.range;
     if (!ranges.length) return;
@@ -33,7 +36,8 @@ export class FindHighlights {
     overlay.className = 'jot-find-overlay';
     overlay.setAttribute('aria-hidden', 'true');
     this.preview.after(overlay);
-    this.redraw = () => {
+    const draw = () => {
+      this.frame = undefined;
       const bounds = overlay.getBoundingClientRect();
       const marks = document.createDocumentFragment();
       for (const { range, active } of ranges) {
@@ -48,8 +52,9 @@ export class FindHighlights {
       }
       overlay.replaceChildren(marks);
     };
-    this.redraw();
-    this.preview.addEventListener('scroll', this.redraw);
+    draw();
+    this.redraw = () => { this.frame ??= requestAnimationFrame(draw); };
+    this.preview.addEventListener('scroll', this.redraw, { passive: true });
     this.observer = new ResizeObserver(this.redraw);
     this.observer.observe(this.preview);
   }

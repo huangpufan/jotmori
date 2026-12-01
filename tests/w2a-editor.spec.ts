@@ -298,3 +298,69 @@ test('pasting a URL onto selected reading text keeps keyboard undo available', a
   const note = await stored(page);
   expect([note.selection_start, note.selection_end]).toEqual([text.indexOf('selected'), text.indexOf(' words')]);
 });
+
+for (const [header, row, edited] of [
+  ['A | B', '| 1 |', '| 1 | done |'],
+  ['A | B | C', '| 1 |', '| 1 | | done |'],
+  ['A | B | C', '1', '1 | | done'],
+]) {
+  test('click and edit the last short-row cell in ' + header + ' / ' + row, async ({ page }) => {
+    const head = '| ' + header + ' |\r\n| ' + header.replace(/[ABC]/g, '---') + ' |\r\n';
+    await component(page, head + row);
+    const cell = page.locator('tbody td').last();
+    await cell.click();
+    await expect(cell.locator('#editor')).toBeFocused();
+    expect(await page.evaluate(() => [window.w2a.editor.text, window.w2a.events])).toEqual([head + row, []]);
+    await page.keyboard.insertText('done');
+    await page.keyboard.press('Escape');
+    await expect(cell).toHaveText('done');
+    expect(await page.evaluate(() => window.w2a.editor.text)).toBe(head + edited);
+  });
+}
+
+test('loose tasks align the first line and toggle the correct marker after a local edit', async ({ page }) => {
+  const text = '- [ ] alpha\n  continued\n\n- [ ] beta';
+  await component(page, text);
+  const items = page.locator('li');
+  await expect(items.first()).toHaveCSS('list-style-type', 'none');
+  const box = items.first().locator('input');
+  const firstLine = items.first().getByText('alpha', { exact: true });
+  const a = (await box.boundingBox())!, b = (await firstLine.boundingBox())!;
+  expect(a.y + a.height / 2).toBeGreaterThanOrEqual(b.y);
+  expect(a.y + a.height / 2).toBeLessThan(b.y + b.height);
+  await firstLine.click();
+  await page.keyboard.press('End');
+  await page.keyboard.insertText(' long');
+  await page.evaluate(() => { window.w2a.events.length = 0; });
+  const second = items.last().locator('input');
+  const rect = (await second.boundingBox())!;
+  await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+  await expect(second).toBeChecked();
+  expect(await page.evaluate(() => [window.w2a.editor.text, window.w2a.events]))
+    .toEqual([text.replace('alpha', 'alpha long').replace('[ ] beta', '[x] beta'), ['beforeinput', 'input']]);
+});
+
+test('find preedit preserves reading mode and updates localized status on commit', async ({ page }) => {
+  await component(page, '# 拼音\n\n[text](https://example.org/pinyin)');
+  await page.evaluate(() => window.w2a.bar.open());
+  const status = page.locator('.jot-find-bar output');
+  const query = page.getByRole('textbox', { name: '查找' });
+  await expect(status).toHaveText('');
+  await query.evaluate((input: HTMLInputElement) => {
+    input.dispatchEvent(new CompositionEvent('compositionstart'));
+    input.value = 'pinyin';
+    input.dispatchEvent(new InputEvent('input', { isComposing: true }));
+    input.dispatchEvent(new InputEvent('input'));
+  });
+  await expect(status).toHaveText('');
+  await expect(page.locator('.markdown-document')).toHaveAttribute('data-mode', 'reading');
+  await query.evaluate((input: HTMLInputElement) => {
+    input.value = '拼音';
+    input.dispatchEvent(new CompositionEvent('compositionend'));
+  });
+  await expect(status).toHaveText('1 / 1');
+  await query.fill('absent');
+  await expect(status).toHaveText(/匹配/);
+  await page.evaluate(() => window.w2a.bar.setLocale('en-US'));
+  await expect(status).toHaveText('No matches');
+});

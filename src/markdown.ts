@@ -11,6 +11,7 @@ export type { MarkdownEditorLabels, EditorCommand } from './editor/types';
 import type { Selection } from './history';
 import { editingHandlers, smartEnter } from './editor/ergonomics';
 import { FindReplaceController, type FindMatch, type FindOptions } from './editor/find-replace';
+import { taskAtPointer, toggleTask } from './editor/task-toggle';
 import { FindHighlights } from './editor/find-highlights';
 import './editor/chrome.css';
 
@@ -64,7 +65,6 @@ export class MarkdownEditor {
       get prefix() { return editor.prefix; },
       get suffix() { return editor.suffix; },
       get selection() { return editor.selection; },
-      set selection(value: Selection) { editor.selection = value; },
       getSelection: this.getSelection.bind(this), edit: this.edit.bind(this),
       render: this.render.bind(this), renderPaste: this.renderPaste.bind(this),
       resumeAt: this.resumeAt.bind(this), activateLeaf: this.activateLeaf.bind(this),
@@ -126,7 +126,7 @@ export class MarkdownEditor {
             !this.composing && !input.disabled && isMarkdown(pasted)) this.renderPaste();
       });
     }, { signal });
-    const keys = editingHandlers(actions, this.tree, this.bridge, this.field, this.caret);
+    const keys = editingHandlers(actions, this.tree, this.bridge, this.caret);
     input.addEventListener('keydown', e => {
       keys.fieldKey(e);
       // Marked may trim the trailing padding from an empty list marker,
@@ -152,7 +152,24 @@ export class MarkdownEditor {
     this.preview.addEventListener('pointerover', pointer.pointerOver, { signal });
     this.preview.addEventListener('pointerout', pointer.pointerOut, { signal });
     this.preview.addEventListener('pointercancel', pointer.pointerCancel, { signal });
-    this.preview.addEventListener('click', pointer.click, { signal });
+    this.preview.addEventListener('click', e => {
+      if (this.mode === 'local' && e.target !== input && !input.disabled && !input.readOnly && !this.composing) {
+        const marker = taskAtPointer(e, this.tree.taskMarkers);
+        if (marker !== undefined) {
+          e.preventDefault(); e.stopPropagation();
+          const text = this.text;
+          const active = this.ranges.get(input.parentElement!)!;
+          const shift = marker >= active.end ? text.length - this.tree.text.length : 0;
+          const next = toggleTask(text, marker + shift, this.getSelection());
+          if (next && this.applyCommand({ ...next, inputType: 'insertReplacementText' })) {
+            this.render();
+            this.preview.focus({ preventScroll: true });
+          } else input.focus({ preventScroll: true });
+          return;
+        }
+      }
+      pointer.click(e);
+    }, { signal });
     this.preview.addEventListener('cut', keys.previewCut, { signal });
     const beginReadingIME = (target: EventTarget | null) => {
       if (this.mode !== 'reading' || input.readOnly || input.disabled || !(target instanceof Element) || target.closest('button')) return false;
@@ -217,7 +234,9 @@ export class MarkdownEditor {
       this.field.selectField(sel.start, sel.end, sel.direction);
     }
   }
+  private beforeSelection?: Selection;
   getSelection(): Selection {
+    if (this.beforeSelection) return this.beforeSelection;
     return this.editing ? this.field.getSelection(this.prefix.length) : this.selection;
   }
   set(text: string, selection: Selection) {
@@ -292,10 +311,10 @@ export class MarkdownEditor {
 
   // App owns history and persistence; observers see both the old selection and the
   // final selection through the same textarea events as native typing.
-  private applyCommand(next: EditorCommand, inputType = next.inputType, fromKeyboard = false, defaultReparse = false) {
+  private applyCommand(next: EditorCommand, inputType = next.inputType, fromKeyboard = false, defaultReparse = false, before?: Selection) {
     if (this.composing || this.input.disabled || this.input.readOnly) return false;
     const init = { bubbles: true, inputType };
-    if (!this.input.dispatchEvent(new InputEvent('beforeinput', { ...init, cancelable: true }))) return false;
+    if (!this.beforeInput(init, before)) return false;
     const { text, selection } = next;
     const left = this.prefix.length, right = text.length - this.suffix.length;
     const removedLocalPrefix = fromKeyboard && this.mode === 'local' && !text.startsWith(this.prefix);
@@ -352,20 +371,40 @@ export class MarkdownEditor {
       showSource: (text, selection) => this.showSource(text, selection),
     });
   }
-  private applyFieldEdit(range: Selection, replacement: string, inputType: string) {
-    const init = { bubbles: true, inputType, data: replacement || null };
-    if (!this.input.dispatchEvent(new InputEvent('beforeinput', { ...init, cancelable: true }))) return false;
+  private beforeInput(init: InputEventInit, selection?: Selection) {
+    this.beforeSelection = selection;
+    try { return this.input.dispatchEvent(new InputEvent('beforeinput', { ...init, cancelable: true })); }
+    finally { this.beforeSelection = undefined; }
+  }
+  private writeField(range: Selection, replacement: string, init: InputEventInit) {
     const base = this.prefix.length;
     this.field.replaceField(range.start - base, range.end - base, replacement, this.prefix, this.suffix);
     this.input.dispatchEvent(new InputEvent('input', init));
+  }
+  private applyFieldEdit(range: Selection, replacement: string, inputType: string) {
+    const init = { bubbles: true, inputType, data: replacement || null };
+    if (!this.beforeInput(init)) return false;
+    this.writeField(range, replacement, init);
     return true;
   }
-  private replaceRenderedSelection(selection: Selection, replacement: string, inputType: string, before = selection) {
+  private replaceRenderedSelection(selection: Selection, replacement: string, inputType: string, before = selection,
+    finish: 'resume' | 'paste' | 'caret' = 'resume') {
+    const init = { bubbles: true, inputType, data: replacement || null };
+    // Preserve the live DOM selection and field until the host accepts the edit.
+    if (!this.beforeInput(init, before)) return;
+    if (finish === 'caret') {
+      this.resumeAt(before);
+      if (selection.start >= this.prefix.length && selection.end <= this.text.length - this.suffix.length) {
+        this.writeField(selection, replacement, init);
+        return;
+      }
+    }
     window.getSelection()?.removeAllRanges();
     this.edit(0, this.text.length);
     this.field.selectField(before.start, before.end, before.direction);
     this.input.dispatchEvent(new Event('select'));
-    if (!this.applyFieldEdit(selection, replacement, inputType)) return;
+    this.writeField(selection, replacement, init);
+    if (finish === 'paste') { this.renderPaste(); return; }
     const caret = this.getSelection().end;
     this.render();
     this.resumeAt({ start:caret, end:caret, direction:'none' });
