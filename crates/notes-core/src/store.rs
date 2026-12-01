@@ -2,6 +2,7 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -274,10 +275,23 @@ impl Store {
                 selection_start,
                 selection_end,
             } => {
-                let note = self.get(&id)?;
-                let (start, end) = selection(&note.content, selection_start, selection_end);
-                self.conn.execute("UPDATE notes SET selection_start=?1, selection_end=?2 WHERE id=?3 AND revision=?4 AND deleted_at IS NULL",
-                    params![start,end,id,revision]).map_err(db_error)?;
+                let changed = self.conn.query_row(
+                    "SELECT CASE WHEN revision=?2 AND deleted_at IS NULL
+                        AND (selection_start<>?3 OR selection_end<>?4) THEN content END
+                     FROM notes WHERE id=?1",
+                    params![id, revision, selection_start, selection_end],
+                    |row| {
+                        Ok(row.get_ref(0)?.as_str_or_null()?.map(|content| {
+                            selection(content, selection_start, selection_end)
+                        }))
+                    },
+                ).optional().map_err(db_error)?.ok_or("找不到这篇便签")?;
+                if let Some((start, end)) = changed {
+                    self.conn.execute("UPDATE notes SET selection_start=?1, selection_end=?2
+                        WHERE id=?3 AND revision=?4 AND deleted_at IS NULL
+                        AND (selection_start<>?1 OR selection_end<>?2)",
+                        params![start, end, id, revision]).map_err(db_error)?;
+                }
                 Ok(Value::Null)
             }
             Request::SetActive { id } => {
@@ -597,21 +611,26 @@ impl Store {
         Ok(json!({ "note": note, "created": created }))
     }
     pub fn settings(&self) -> Result<Settings> {
-        let font_size = self
-            .setting("font_size")?
+        let mut stmt = self.conn.prepare_cached("SELECT key, value FROM settings").map_err(db_error)?;
+        let mut values = stmt
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .map_err(db_error)?
+            .collect::<rusqlite::Result<HashMap<_, _>>>()
+            .map_err(db_error)?;
+        let font_size = values.remove("font_size")
             .and_then(|v| v.parse::<i64>().ok())
             .map(|n| n.clamp(12, 28))
             .unwrap_or(16);
         Ok(Settings {
-            theme: self.setting("theme")?.unwrap_or("system".into()),
-            shortcut: self.setting("shortcut")?.unwrap_or("Ctrl+Alt+N".into()),
-            pinned: self.setting("pinned")?.as_deref() == Some("true"),
-            autostart: self.setting("autostart")?.as_deref() == Some("true"),
-            active_id: self.setting("active_id")?.unwrap_or_default(),
-            locale: self.setting("locale")?.unwrap_or_else(default_locale),
+            theme: values.remove("theme").unwrap_or_else(|| "system".into()),
+            shortcut: values.remove("shortcut").unwrap_or_else(|| "Ctrl+Alt+N".into()),
+            pinned: values.remove("pinned").as_deref() == Some("true"),
+            autostart: values.remove("autostart").as_deref() == Some("true"),
+            active_id: values.remove("active_id").unwrap_or_default(),
+            locale: values.remove("locale").unwrap_or_else(default_locale),
             font_size,
-            capture_shortcut: self.setting("capture_shortcut")?.unwrap_or_default(),
-            scratchpad_id: self.setting("scratchpad_id")?.unwrap_or_default(),
+            capture_shortcut: values.remove("capture_shortcut").unwrap_or_default(),
+            scratchpad_id: values.remove("scratchpad_id").unwrap_or_default(),
         })
     }
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
@@ -665,6 +684,17 @@ pub fn compute_title_and_preview(content: &str) -> (String, String) {
     .take(100)
     .collect();
     (title, preview)
+}
+
+const RECENT_TRAY_SQL: &str = "SELECT id, title FROM notes WHERE deleted_at IS NULL
+    ORDER BY starred DESC, updated_at DESC, id LIMIT ?1";
+
+pub(super) fn recent_tray_notes(conn: &Connection, limit: u32) -> Result<Vec<(String, String)>> {
+    let mut stmt = conn.prepare_cached(RECENT_TRAY_SQL).map_err(db_error)?;
+    let rows = stmt
+        .query_map([limit], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(db_error)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(db_error)
 }
 
 pub(super) fn list_notes(conn: &Connection, query: &str, deleted: bool) -> Result<Vec<Summary>> {
@@ -810,6 +840,17 @@ mod tests {
     use super::*;
     use rusqlite::trace::{TraceEvent, TraceEventCodes};
     use std::sync::mpsc;
+
+    #[test]
+    fn tray_query_uses_the_v2_order_index_without_a_sort() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("notes.db")).unwrap();
+        let mut explain = store.conn().prepare(&format!("EXPLAIN QUERY PLAN {RECENT_TRAY_SQL}")).unwrap();
+        let plan: Vec<String> = explain.query_map([5], |row| row.get(3))
+            .unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        assert_eq!(plan.len(), 1, "{plan:?}");
+        assert!(plan[0].contains("SEARCH notes USING INDEX notes_order"), "{plan:?}");
+    }
 
     #[test]
     fn bootstrap_executes_one_summary_select_for_both_empty_and_existing_notes() {

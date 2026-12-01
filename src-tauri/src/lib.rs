@@ -113,7 +113,8 @@ pub fn run() {
                 });
             let (settings, geometry, policy, startup_notice) =
                 resolve_startup_state(settings_res, geometry_res);
-            let recent = commands::recent_tray_notes(&db);
+            let recent = tauri::async_runtime::block_on(commands::recent_tray_notes(&db))
+                .unwrap_or_default();
             let (menu, pin_menu) = tray_menu::build_tray_menu(
                 app.handle(),
                 &settings.locale,

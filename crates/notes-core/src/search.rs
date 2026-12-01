@@ -426,6 +426,10 @@ impl Matcher {
         }
         // LIKE stops at NUL. Include those rows and let find() verify each candidate.
         if self.needle.is_ascii() && !self.needle.contains('\0') {
+            // Escaping wildcards can double the pattern size (SQLite LIKE limit: 50000 bytes).
+            if self.needle.len() > 24_999 {
+                return ("", None, false);
+            }
             let has_i = self.needle.contains('i');
             let has_k = self.needle.contains('k');
             if !has_i && !has_k {
@@ -479,16 +483,16 @@ impl Matcher {
         {
             let n = self.needle.len();
             let first = self.needle.as_bytes()[0] as char;
-            let scan = |ch| {
-                text.match_indices(ch).map(|(at, _)| at).find(|&at| {
+            let scan = |candidates: &str, ch| {
+                candidates.match_indices(ch).map(|(at, _)| at).find(|&at| {
                     text.as_bytes()
                         .get(at..at + n)
                         .is_some_and(|bytes| bytes.eq_ignore_ascii_case(self.needle.as_bytes()))
                 })
             };
-            let lower = scan(first);
+            let lower = scan(text, first);
             let at = if first.is_ascii_alphabetic() {
-                let upper = scan(first.to_ascii_uppercase());
+                let upper = scan(&text[..lower.unwrap_or(text.len())], first.to_ascii_uppercase());
                 lower.into_iter().chain(upper).min()
             } else {
                 lower
@@ -679,15 +683,26 @@ pub fn search_history(
             return Ok(result);
         }
         let mut matcher = Matcher::new(query);
-        // Keep this SELECT active across the nested reads so the WAL snapshot
-        // containing the current body also owns every adjacent-version decision.
-        let mut notes = conn.prepare("SELECT id,content,updated_at,deleted_at FROM notes WHERE EXISTS (SELECT 1 FROM versions WHERE note_id=notes.id)")?;
+        let (filter, arg, _) = matcher.sql_filter();
+        // A completed search accounts for all versions, including SQL-rejected timelines.
+        // Leave the count cursor active so both reads share a snapshot and an interrupt
+        // between the cancel check and the expensive EXISTS step still reaches SQLite.
+        let mut count = conn.prepare("SELECT count(*) FROM versions")?;
+        let mut counts = count.query([])?;
+        let total = counts.next()?.unwrap().get::<_, i64>(0)? as usize;
+        if stopped() {
+            result.cancelled = true;
+            return Ok(result);
+        }
+        let sql = format!("SELECT id,content,updated_at,deleted_at FROM notes WHERE EXISTS
+            (SELECT 1 FROM versions WHERE note_id=notes.id{filter})");
+        let mut notes = conn.prepare(&sql)?;
         let mut versions = conn.prepare(
             "SELECT id,content,created_at,reason FROM versions WHERE note_id=?1 ORDER BY id ASC",
         )?;
         let mut snapshot =
             conn.prepare("SELECT content,created_at,reason FROM versions WHERE id=?1")?;
-        let mut rows = notes.query([])?;
+        let mut rows = notes.query(params_from_iter(arg))?;
         'notes: while let Some(note) = rows.next()? {
             if stopped() {
                 result.cancelled = true;
@@ -758,9 +773,21 @@ pub fn search_history(
             }
         }
         result.cancelled |= stopped();
+        if !result.cancelled {
+            result.scanned_versions = total;
+        }
         result.hits.sort_unstable_by(rank_history);
         result.hits.truncate(limit);
         Ok(result)
     };
-    read().map_err(|e| e.to_string())
+    match read() {
+        Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted)
+            && cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) => {
+                Ok(HistorySearchResult {
+                    cancelled: true,
+                    ..Default::default()
+                })
+            }
+        other => other.map_err(|e| e.to_string()),
+    }
 }

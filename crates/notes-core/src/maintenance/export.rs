@@ -9,7 +9,7 @@ use serde::Serialize;
 use std::{
     collections::HashSet,
     fs::File,
-    io::{BufWriter, Seek, Write},
+    io::{BufWriter, Write},
     path::{Path, PathBuf},
 };
 
@@ -93,6 +93,7 @@ struct StoredZip<'a> {
     out: &'a mut BufWriter<File>,
     directory: Vec<u8>,
     entries: u16,
+    offset: u64,
 }
 fn u16le(out: &mut Vec<u8>, n: u16) {
     out.extend(n.to_le_bytes());
@@ -112,7 +113,7 @@ impl StoredZip<'_> {
         if self.entries == u16::MAX - 1 {
             return Err("超过 ZIP32 条目数限制".into());
         }
-        let offset = zip32(self.out.stream_position().map_err(err)?)?;
+        let offset = zip32(self.offset)?;
         let size = zip32(data.len() as u64)?;
         let mut common = Vec::with_capacity(26);
         for n in [20, 0x0800, 0, 0, 33] {
@@ -129,6 +130,7 @@ impl StoredZip<'_> {
         self.out.write_all(&common).map_err(err)?;
         self.out.write_all(name.as_bytes()).map_err(err)?;
         self.out.write_all(data).map_err(err)?;
+        self.offset += 4 + common.len() as u64 + name.len() as u64 + u64::from(size);
         let dir = &mut self.directory;
         u32le(dir, 0x02014b50);
         u16le(dir, 20);
@@ -143,7 +145,7 @@ impl StoredZip<'_> {
         Ok(())
     }
     fn finish(self) -> Result<()> {
-        let offset = zip32(self.out.stream_position().map_err(err)?)?;
+        let offset = zip32(self.offset)?;
         let size = zip32(self.directory.len() as u64)?;
         zip32(u64::from(offset) + u64::from(size) + 22)?;
         let mut end = Vec::with_capacity(22);
@@ -225,6 +227,7 @@ pub fn export_all_zip_with_policy(
             out,
             directory: Vec::new(),
             entries: 0,
+            offset: 0,
         };
         let mut used = HashSet::new();
         let mut notes = Vec::new();

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { computeLineDiff } from '../src/diff';
+import { collapseDiffHunks, computeInlineWordDiff, computeLineDiff } from '../src/diff';
 import { HistoryPanelController, type HistoryRequest } from '../src/panels/history-panel';
 
 describe('line diff', () => {
@@ -17,10 +17,10 @@ describe('line diff', () => {
     });
   });
 
-  it('normalizes CRLF and preserves whitespace, trailing empty lines and standalone CR', () => {
+  it('normalizes mixed CRLF, LF and CR while preserving whitespace and trailing empty lines', () => {
     const result = computeLineDiff('中文\r\n\r\n \t\rX\r\n', '中文\n\n \t\rX\n');
-    expect(result.lines.map(line => line.text)).toEqual(['中文', '', ' \t\rX', '']);
-    expect(result.unchanged).toBe(4);
+    expect(result.lines.map(line => line.text)).toEqual(['中文', '', ' \t', 'X', '']);
+    expect(result.unchanged).toBe(5);
     expect(computeLineDiff('x', 'x\n').lines.at(-1)).toEqual({ kind: 'insert', text: '', newLine: 2 });
   });
 
@@ -30,11 +30,33 @@ describe('line diff', () => {
     expect(computeLineDiff('\n', '').removed).toBe(2);
   });
 
-  it('guards the line budget including equal and trailing lines', () => {
+  it('guards the trimmed line budget including trailing empty lines', () => {
     expect(computeLineDiff('x\ny', 'x\ny', { maxLines: 2 }).unchanged).toBe(2);
-    expect(computeLineDiff('x\ny\n', 'x', { maxLines: 2 }).fallbackReason).toBe('too_large');
+    expect(computeLineDiff('x\ny\n', 'x', { maxLines: 2 }).removed).toBe(2);
+    expect(computeLineDiff('x\ny\n', 'x', { maxLines: 1 }).fallbackReason).toBe('too_large');
     expect(computeLineDiff('x\n'.repeat(4000), '').truncated).toBe(true);
     expect(computeLineDiff('x'.repeat(5 * 1024 * 1024), '').fallbackReason).toBe('too_large');
+  });
+
+  it('diffs a 10k-line document and folds only the lines outside the change context', () => {
+    const old = Array.from({ length: 10_000 }, (_, i) => 'line ' + i).join('\n');
+    const diff = computeLineDiff(old, old.replace('line 5000', 'changed'));
+    expect([diff.unchanged, diff.added, diff.removed]).toEqual([9999, 1, 1]);
+    const hunks = collapseDiffHunks(diff.lines);
+    expect(hunks.map(h => h.kind === 'fold' ? h.lines.length : h.kind)).toEqual([
+      4997, 'equal', 'equal', 'equal', 'delete', 'insert', 'equal', 'equal', 'equal', 4996,
+    ]);
+    expect(hunks.flatMap(h => h.kind === 'fold' ? h.lines : [h])).toEqual(diff.lines);
+    expect(collapseDiffHunks(diff.lines, 0)).toHaveLength(4);
+  });
+
+  it('highlights multiple changed characters without splitting Unicode code points', () => {
+    const parts = computeInlineWordDiff('旧😀末甲', '新🙂末乙');
+    expect(parts).toEqual([
+      { kind: 'delete', text: '旧😀' }, { kind: 'insert', text: '新🙂' },
+      { kind: 'equal', text: '末' }, { kind: 'delete', text: '甲' }, { kind: 'insert', text: '乙' },
+    ]);
+    expect(computeInlineWordDiff('x'.repeat(4000), 'y')).toEqual([]);
   });
 
   it('allows exactly the specified edit distance and rejects a larger one', () => {
@@ -153,6 +175,21 @@ describe('history panel controller', () => {
     expect(f.root.text).toContain('Showing the original text');
     expect(f.root.querySelectorAll('pre')[0].text).toBe(f.version.content);
     expect(f.root.text).not.toMatch(/\p{Script=Han}/u);
+  });
+
+  it('expands a folded interval and renders only the changed characters as marks', async () => {
+    const f = panelFixture('en-US');
+    f.version.content = Array.from({ length: 12 }, (_, i) => 'line ' + i).join('\n');
+    f.base.content = f.version.content.replace('line 8', 'line <');
+    await f.panel.open(f.base);
+    f.root.querySelectorAll('button')[0].onclick!();
+    await tick();
+    const view = f.root.querySelectorAll('pre')[0];
+    expect(view.querySelectorAll('mark').map(mark => mark.text)).toEqual(['8', '<']);
+    expect(view.text).not.toContain('line 0');
+    f.click('Show 5 unchanged lines');
+    expect(view.text).toContain('line 0');
+    expect(view.querySelectorAll('button')).toHaveLength(0);
   });
 
   it('freezes the baseline, ignores stale snapshots and copies the complete raw text', async () => {

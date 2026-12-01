@@ -113,25 +113,7 @@ pub(super) async fn refresh_tray(
         }
         (c.locale.clone(), c.pinned)
     };
-    let notes = state
-        .db
-        .request(Request::ListNotes {
-            query: String::new(),
-            deleted: false,
-        })
-        .await?;
-    let recent: Vec<tray_menu::TrayRecentNote> = notes
-        .as_array()
-        .into_iter()
-        .flatten()
-        .take(5)
-        .filter_map(|v| {
-            Some(tray_menu::TrayRecentNote {
-                id: v.get("id")?.as_str()?.to_string(),
-                title: v.get("title")?.as_str()?.to_string(),
-            })
-        })
-        .collect();
+    let recent = recent_tray_notes(&state.db).await?;
     let (menu, pin) = tray_menu::build_tray_menu(&app, &effective_locale, pinned, &recent)?;
     if let Some(tray) = app.tray_by_id("main-tray") {
         tray.set_menu(Some(menu)).map_err(err)?;
@@ -277,26 +259,13 @@ pub(super) fn trigger_capture_clipboard(app: &AppHandle) {
     });
 }
 
-pub(super) fn recent_tray_notes(db: &Database) -> Vec<tray_menu::TrayRecentNote> {
-    tauri::async_runtime::block_on(db.request(Request::ListNotes {
-        query: String::new(),
-        deleted: false,
-    }))
-    .ok()
-    .and_then(|v| {
-        v.as_array().map(|arr| {
-            arr.iter()
-                .take(5)
-                .filter_map(|item| {
-                    Some(tray_menu::TrayRecentNote {
-                        id: item.get("id")?.as_str()?.to_string(),
-                        title: item.get("title")?.as_str()?.to_string(),
-                    })
-                })
-                .collect()
-        })
-    })
-    .unwrap_or_default()
+pub(super) async fn recent_tray_notes(db: &Database) -> Result<Vec<tray_menu::TrayRecentNote>> {
+    Ok(db
+        .recent_tray_notes(5)
+        .await?
+        .into_iter()
+        .map(|(id, title)| tray_menu::TrayRecentNote { id, title })
+        .collect())
 }
 
 pub(super) fn on_tray_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {

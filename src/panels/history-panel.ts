@@ -3,7 +3,7 @@ import type { Selection } from '../history';
 import { checkpointOrSaveSelection, type NoteActions } from '../shell/note-actions';
 import { $, plainTitle } from '../ui/dom';
 import type { ModalHost } from '../ui/modal-host';
-import { computeLineDiff } from '../diff';
+import { collapseDiffHunks, computeInlineWordDiff, computeLineDiff, type DiffLine } from '../diff';
 import type { Note, Request, Version } from '../types';
 
 export type HistoryRequest = Extract<Request, { type: 'get_version' | 'restore_version' }>
@@ -26,6 +26,61 @@ function button(text: string, action: () => void): HTMLButtonElement {
   el.textContent = text;
   el.onclick = action;
   return el;
+}
+
+function diffRow(line: DiffLine, parts?: ReturnType<typeof computeInlineWordDiff>) {
+  const row = document.createElement('span');
+  row.className = `diff-line ${line.kind}`;
+  for (const number of [line.oldLine, line.newLine]) {
+    const cell = document.createElement('span');
+    cell.className = 'diff-number';
+    cell.textContent = number?.toString() ?? '';
+    row.append(cell);
+  }
+  const sign = document.createElement('span');
+  sign.className = 'diff-sign';
+  sign.textContent = line.kind === 'insert' ? '+' : line.kind === 'delete' ? '-' : ' ';
+  const code = document.createElement('span');
+  code.className = 'diff-text history-hit-snippet';
+  if (parts?.length) {
+    for (const part of parts) {
+      if (part.kind !== 'equal' && part.kind !== line.kind) continue;
+      const span = document.createElement(part.kind === 'equal' ? 'span' : 'mark');
+      span.textContent = part.text;
+      code.append(span);
+    }
+  } else code.textContent = line.text;
+  row.append(sign, code);
+  return row;
+}
+
+function renderDiffLines(lines: DiffLine[], locale: ResolvedLocale) {
+  const fragment = document.createDocumentFragment();
+  const hunks = collapseDiffHunks(lines);
+  for (let i = 0; i < hunks.length; i++) {
+    const hunk = hunks[i];
+    if (hunk.kind === 'fold') {
+      const fold = document.createElement('span');
+      const count = hunk.lines.length;
+      const label = locale === 'en-US'
+        ? `Show ${count} unchanged ${count === 1 ? 'line' : 'lines'}` : `展开 ${count} 行未更改的内容`;
+      fold.append(button(label, () => {
+        const expanded = document.createDocumentFragment();
+        for (const line of hunk.lines) expanded.append(diffRow(line));
+        fold.replaceChildren(expanded);
+      }));
+      fragment.append(fold);
+      continue;
+    }
+    const next = hunks[i + 1];
+    if (hunk.kind === 'delete' && next?.kind === 'insert' &&
+        hunks[i - 1]?.kind !== 'delete' && hunks[i + 2]?.kind !== 'insert') {
+      const parts = computeInlineWordDiff(hunk.text, next.text);
+      fragment.append(diffRow(hunk, parts), diffRow(next, parts));
+      i++;
+    } else fragment.append(diffRow(hunk));
+  }
+  return fragment;
 }
 
 // Both history views request full text on selection. Closing the panel or
@@ -111,15 +166,7 @@ export class HistoryPanelController {
         return;
       }
       status.textContent = `${t('diffRevision', { revision })} · +${result.added} / -${result.removed}`;
-      const fragment = document.createDocumentFragment();
-      const marks = { insert: '+', delete: '−', equal: ' ' };
-      for (const line of result.lines) {
-        const row = document.createElement('span');
-        row.className = `diff-${line.kind}`;
-        row.textContent = `${line.oldLine ?? ' '}\t${line.newLine ?? ' '}\t${marks[line.kind]} ${line.text}\n`;
-        fragment.append(row);
-      }
-      view.replaceChildren(fragment);
+      view.replaceChildren(renderDiffLines(result.lines, locale));
     }
 
     const act = async (action: 'copy' | 'current' | 'new') => {
@@ -274,24 +321,7 @@ export class HistoryPanel {
     stats.className = 'diff-stats';
     stats.textContent = `+${diff.added} / -${diff.removed}`;
     fragment.append(stats);
-    for (const line of diff.lines) {
-      const row = document.createElement('div');
-      row.className = `diff-line ${line.kind}`;
-      for (const number of [line.oldLine, line.newLine]) {
-        const cell = document.createElement('span');
-        cell.className = 'diff-number';
-        cell.textContent = number?.toString() ?? '';
-        row.append(cell);
-      }
-      const mark = document.createElement('span');
-      mark.className = 'diff-sign';
-      mark.textContent = line.kind === 'insert' ? '+' : line.kind === 'delete' ? '-' : ' ';
-      const code = document.createElement('span');
-      code.className = 'diff-text';
-      code.textContent = line.text;
-      row.append(mark, code);
-      fragment.append(row);
-    }
+    fragment.append(renderDiffLines(diff.lines, this.actions.i18n.getLocale()));
     diffEl.append(fragment);
   }
 

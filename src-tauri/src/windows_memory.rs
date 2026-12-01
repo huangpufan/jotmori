@@ -30,6 +30,11 @@ pub(super) fn page_loaded(view: &Webview<Wry>, load: &PageLoadPayload<'_>) {
 
 #[tauri::command]
 pub(super) fn set_memory_idle(webview: WebviewWindow, idle: bool) -> Result<(), String> {
+    if idle {
+        if let Some(state) = webview.try_state::<super::Desktop>() {
+            state.db.shrink_idle_memory();
+        }
+    }
     webview
         .with_webview(move |view| unsafe {
             // The controller and its COM interfaces must be used on the WebView UI thread.
