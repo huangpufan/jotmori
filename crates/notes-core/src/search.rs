@@ -114,32 +114,57 @@ fn tag_key(tag: &str) -> String {
 const OPENING: &str = "([{«༺༼᚛‘‚‛“„‟‹⁅⁽₍⌈⌊〈❨❪❬❮❰❲❴⟅⟦⟨⟪⟬⟮⦃⦅⦇⦉⦋⦍⦏⦑⦓⦕⦗⧘⧚⧼⸂⸄⸉⸌⸜⸠⸢⸤⸦⸨⹂⹕⹗⹙⹛〈《「『【〔〖〘〚〝﴿︗︵︷︹︻︽︿﹁﹃﹇﹙﹛﹝（［｛｟｢\"'";
 
 fn paragraph_any_tag(text: &str, accept: &mut impl FnMut(&str) -> bool) -> bool {
-    let mut rest = text;
-    while let Some(at) = rest.find(['#', '`']) {
-        rest = &rest[at..];
-        if rest.starts_with('`') {
-            let width = rest.bytes().take_while(|&c| c == b'`').count();
-            rest = code_span(rest, width).map_or(&rest[width..], |(_, tail)| tail);
+    // Knowing whether a matching closer exists lets unmatched runs stay literal
+    // without repeatedly searching the remainder of the paragraph.
+    let mut last_tick_run = None;
+    let mut code_width = 0;
+    let mut last_ws_end = 0;
+    let mut has_scheme_since_ws = false;
+    let mut at = 0;
+    while at < text.len() {
+        let rest = &text[at..];
+        let c = rest.chars().next().unwrap();
+        if c == '`' {
+            let last = last_tick_run.get_or_insert_with(|| {
+                let mut runs = HashMap::new();
+                let mut tail = rest;
+                while let Some(next) = tail.find('`') {
+                    tail = &tail[next..];
+                    let width = tail.bytes().take_while(|&b| b == b'`').count();
+                    runs.insert(width, text.len() - tail.len());
+                    tail = &tail[width..];
+                }
+                runs
+            });
+            let width = rest.bytes().take_while(|&b| b == b'`').count();
+            if width == code_width {
+                code_width = 0;
+            } else if code_width == 0 && last[&width] > at {
+                code_width = width;
+            }
+            at += width;
             continue;
         }
-        let prefix = &text[..text.len() - rest.len()];
-        rest = &rest[1..];
-        let opening = |c: char| c.is_whitespace() || OPENING.contains(c);
-        if !prefix.chars().next_back().is_none_or(opening) {
-            continue;
+        if c.is_whitespace() {
+            last_ws_end = at + c.len_utf8();
+            has_scheme_since_ws = false;
+        } else if rest.starts_with("://") {
+            has_scheme_since_ws = true;
+        } else if c == '#' && code_width == 0 && !has_scheme_since_ws {
+            let prefix = &text[..at];
+            let opening = at == last_ws_end || prefix.ends_with(|ch| OPENING.contains(ch));
+            if opening && !prefix.ends_with("](") {
+                let candidate = &rest[1..];
+                let end = candidate
+                    .find(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '-' | '/')))
+                    .unwrap_or(candidate.len());
+                if end > 0 && accept(&candidate[..end]) {
+                    return true;
+                }
+                at += end;
+            }
         }
-        let end = rest
-            .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '/')))
-            .unwrap_or(rest.len());
-        if end == 0 {
-            continue;
-        }
-        let tag = &rest[..end];
-        rest = &rest[end..];
-        let token = prefix.rsplit(char::is_whitespace).next().unwrap_or("");
-        if !token.contains("://") && !prefix.ends_with("](") && accept(tag) {
-            return true;
-        }
+        at += c.len_utf8();
     }
     false
 }

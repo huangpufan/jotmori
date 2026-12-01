@@ -5,7 +5,7 @@ use super::{
     paths::{backup_source, resolve_confined_path, timestamp_suffix},
     recall_trace,
     tray_menu,
-    window_state::{report, request_lifecycle, set_pinned, show, window},
+    window_state::{report, request_lifecycle, toggle_pinned, show, window},
     Desktop,
     DesktopInfo,
     Result,
@@ -105,6 +105,7 @@ pub(super) async fn refresh_tray(
     state: State<'_, Desktop>,
     locale: Option<String>,
 ) -> Result<()> {
+    let _guard = state.settings_lock.lock().await;
     let (effective_locale, pinned) = {
         let mut c = state.config.lock().map_err(err)?;
         if let Some(loc) = locale {
@@ -323,8 +324,7 @@ pub(super) fn on_tray_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent)
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
                 let state = app.state::<Desktop>();
-                let value = state.config.lock().map(|c| !c.pinned).unwrap_or(false);
-                if let Err(e) = set_pinned(app.clone(), state, value).await {
+                if let Err(e) = toggle_pinned(&app, &state).await {
                     report(&app, e);
                 }
             });

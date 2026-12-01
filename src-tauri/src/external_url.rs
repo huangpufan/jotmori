@@ -13,39 +13,9 @@ pub fn validate_http_url(raw: &str) -> Result<String, String> {
     if raw.chars().any(|c| {
         c.is_control()
             || c.is_whitespace()
-            || matches!(
-                c,
-                '\\' | '"'
-                    | '\''
-                    | '<'
-                    | '>'
-                    | '|'
-                    | '^'
-                    | ';'
-                    | '$'
-                    | '('
-                    | ')'
-                    | '{'
-                    | '}'
-                    | '`'
-                    | '!'
-            )
+            || matches!(c, '\\' | '"' | '<' | '>' | '|' | '^' | '{' | '}' | '`')
     }) {
         return Err("Unsafe character in URL.".into());
-    }
-    // Ampersands are common between query parameters. Require them to have that shape.
-    let (before_fragment, fragment) = raw.split_once('#').unwrap_or((raw, ""));
-    let (base, query) = before_fragment
-        .split_once('?')
-        .unwrap_or((before_fragment, ""));
-    if base.contains('&')
-        || fragment.contains('&')
-        || (query.contains('&')
-            && !query
-                .split('&')
-                .all(|part| part.split_once('=').is_some_and(|(key, _)| !key.is_empty())))
-    {
-        return Err("Invalid query separator in URL.".into());
     }
     for (i, byte) in raw.bytes().enumerate() {
         if byte == b'%' {
@@ -64,8 +34,20 @@ pub fn validate_http_url(raw: &str) -> Result<String, String> {
     // The URL parser decodes escapes and converts international hostnames to ASCII.
     // Check that canonical host too, before handing it to ShellExecuteW.
     if !url.host_str().is_some_and(|host| {
-        host.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-._:[]".contains(&b))
+        if host.starts_with('[') {
+            return true; // Url::parse has validated the bracketed IPv6 literal.
+        }
+        let domain = host.strip_suffix('.').unwrap_or(host);
+        domain.len() <= 253
+            && domain.split('.').all(|label| {
+                !label.is_empty()
+                    && label.len() <= 63
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            })
     }) {
         return Err(invalid.into());
     }
@@ -128,6 +110,8 @@ mod tests {
             "https://example.com/a?b=1#c",
             "http://[::1]:8042/a%20b",
             "https://example.com/search?q=a&lang=zh",
+            "https://en.wikipedia.org/wiki/Rust_(programming_language)",
+            "https://example.com/project;v=2/O'Reilly!/$value?flag&q=1#one&two",
         ] {
             assert_eq!(validate_http_url(url).unwrap(), url);
         }
@@ -154,6 +138,8 @@ mod tests {
             "http://?x",
             "http://:80",
             "http://bad.example:65536",
+            "https://evil&calc.example",
+            "http://a..example/",
             "https://evil%26calc.example",
             "https://[::",
         ] {
@@ -171,19 +157,17 @@ mod tests {
             "\\evil",
             " | calc",
             "|calc",
-            "&calc",
-            "?x=y&&calc",
-            "/;calc",
-            "/$(calc)",
             "/`calc`",
             "/%COMSPEC%",
-            "/!COMSPEC!",
             "/%00",
+            "/%0A",
+            "/%0D",
+            "/a b",
+            "/a\u{2003}b",
             "/%0d%0a",
             "/\"x\"",
             "/x^&calc",
             "/<x>",
-            "/'x'",
         ] {
             assert!(
                 validate_http_url(&format!("http://evil.com{suffix}")).is_err(),

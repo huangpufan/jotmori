@@ -29,24 +29,44 @@ pub(super) async fn set_pinned(
     state: State<'_, Desktop>,
     value: bool,
 ) -> Result<bool> {
+    update_pinned(&app, &state, Some(value)).await
+}
+
+pub(super) async fn toggle_pinned(app: &AppHandle, state: &Desktop) -> Result<bool> {
+    update_pinned(app, state, None).await
+}
+
+async fn update_pinned(app: &AppHandle, state: &Desktop, requested: Option<bool>) -> Result<bool> {
     let _guard = state.settings_lock.lock().await;
     let old = state.config.lock().map_err(err)?.pinned;
-    window(&app)?.set_always_on_top(value).map_err(err)?;
+    let value = requested.unwrap_or(!old);
+    let set_check = |checked| {
+        state
+            .pin_menu
+            .lock()
+            .map_err(err)?
+            .set_checked(checked)
+            .map_err(err)
+    };
+    let w = window(app)?;
+    if let Err(e) = w.set_always_on_top(value) {
+        set_check(old)?;
+        return Err(err(e));
+    }
     if let Err(e) = state
         .db
         .call(move |s| s.set_setting("pinned", if value { "true" } else { "false" }))
         .await
     {
-        window(&app)?.set_always_on_top(old).map_err(err)?;
+        let restore_window = w.set_always_on_top(old);
+        let restore_menu = set_check(old);
+        if let Err(rollback) = restore_window.map_err(err).and(restore_menu) {
+            return Err(format!("{e}；无法恢复置顶状态：{rollback}"));
+        }
         return Err(e);
     }
     state.config.lock().map_err(err)?.pinned = value;
-    state
-        .pin_menu
-        .lock()
-        .map_err(err)?
-        .set_checked(value)
-        .map_err(err)?;
+    set_check(value)?;
     app.emit("pinned-changed", value).map_err(err)?;
     Ok(value)
 }
@@ -76,14 +96,16 @@ pub(super) async fn window_action(
         }
         WindowAction::Hide | WindowAction::Quit => {
             // The webview has drained its saves and snapshots; commit window state before acting.
-            persist_geometry(&app).await?;
-            if matches!(action, WindowAction::Quit) {
-                allow_exit(&app, &state);
-            } else {
-                window(&app)?.hide().map_err(err)?;
-                state.lifecycle_pending.store(false, Ordering::SeqCst);
-            }
-            Ok(())
+            let result = match persist_geometry(&app).await {
+                Ok(()) if matches!(action, WindowAction::Quit) => {
+                    allow_exit(&app, &state);
+                    Ok(())
+                }
+                Ok(()) => window(&app).and_then(|w| w.hide().map_err(err)),
+                Err(error) => Err(error),
+            };
+            state.lifecycle_pending.store(false, Ordering::SeqCst);
+            result
         }
         WindowAction::Show => show(&app),
         WindowAction::Drag => window(&app)?.start_dragging().map_err(err),
@@ -125,20 +147,20 @@ fn fit_window(w: &WebviewWindow, geometry: &Geometry) -> Result<()> {
         })
         .collect();
     let target = fit(geometry, &areas);
+    if geometry.x != target.x || geometry.y != target.y {
+        w.set_position(tauri::PhysicalPosition::new(target.x, target.y))
+            .map_err(err)?;
+    }
     if (geometry.width - target.width).abs() > 0.5 || (geometry.height - target.height).abs() > 0.5
     {
         w.set_size(tauri::LogicalSize::new(target.width, target.height))
-            .map_err(err)?;
-    }
-    if geometry.x != target.x || geometry.y != target.y {
-        w.set_position(tauri::PhysicalPosition::new(target.x, target.y))
             .map_err(err)?;
     }
     Ok(())
 }
 async fn persist_geometry(app: &AppHandle) -> Result<()> {
     let w = window(app)?;
-    if w.is_minimized().map_err(err)? {
+    if !w.is_visible().map_err(err)? || w.is_minimized().map_err(err)? {
         return Ok(());
     }
     let g = read_geometry(&w)?;
@@ -175,8 +197,10 @@ pub(super) fn request_lifecycle(app: &AppHandle, action: &str) {
         return;
     };
     // The editor can receive a note only after bootstrap succeeds.
-    if action == "quit" && !state.boot_ready.load(Ordering::SeqCst) {
-        allow_exit(app, &state);
+    if !state.boot_ready.load(Ordering::SeqCst) {
+        if action == "quit" {
+            allow_exit(app, &state);
+        }
         return;
     }
     if state.lifecycle_pending.swap(true, Ordering::SeqCst) && action != "quit" {
@@ -189,12 +213,8 @@ pub(super) fn request_lifecycle(app: &AppHandle, action: &str) {
         }
     }
     if let Err(e) = app.emit("lifecycle-request", action) {
-        if action == "quit" {
-            allow_exit(app, &state);
-        } else {
-            state.lifecycle_pending.store(false, Ordering::SeqCst);
-            report(app, e);
-        }
+        state.lifecycle_pending.store(false, Ordering::SeqCst);
+        report(app, e);
     }
 }
 fn geometry_changed(app: &AppHandle) {
@@ -205,23 +225,43 @@ fn geometry_changed(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(350)).await;
-        let state = app.state::<Desktop>();
-        if state.geometry_seq.load(Ordering::SeqCst) != seq {
+        if geometry_seq(&app) != seq {
             return;
         }
-        let result = async {
-            let w = window(&app)?;
-            if w.is_minimized().map_err(err)? {
-                return Ok(());
+        let Ok(w) = window(&app) else { return };
+        let main = w.clone();
+        let result = w.run_on_main_thread(move || {
+            if let Err(e) = save_settled_geometry(&main, seq) {
+                let _ = main.emit("desktop-error", e);
             }
-            fit_window(&w, &read_geometry(&w)?)?;
-            persist_geometry(&app).await
-        }
-        .await;
+        });
         if let Err(e) = result {
-            report(&app, e);
+            let _ = app.emit("desktop-error", e.to_string());
         }
     });
+}
+
+// Read and fit on the UI thread so another drag or hide cannot interleave.
+fn save_settled_geometry(w: &WebviewWindow, seq: u64) -> Result<()> {
+    let app = w.app_handle();
+    if geometry_seq(app) != seq
+        || !w.is_visible().unwrap_or(false)
+        || w.is_minimized().map_err(err)?
+    {
+        return Ok(());
+    }
+    recall_trace::fit_if_needed(w, geometry_seq, fit_current)?;
+    let geometry = read_geometry(w)?;
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<Desktop>();
+        if state.geometry_seq.load(Ordering::SeqCst) == seq {
+            if let Err(e) = state.db.call(move |s| s.set_geometry(&geometry)).await {
+                let _ = app.emit("desktop-error", e);
+            }
+        }
+    });
+    Ok(())
 }
 
 pub(super) fn on_window_event(w: &tauri::Window, event: &tauri::WindowEvent) {

@@ -185,8 +185,8 @@ pub fn run() {
             windows_dwm::apply_window_style(&w);
             w.set_always_on_top(settings.pinned)?;
             if let Some(g) = geometry {
-                w.set_size(tauri::LogicalSize::new(g.width, g.height))?;
                 w.set_position(tauri::PhysicalPosition::new(g.x, g.y))?;
+                w.set_size(tauri::LogicalSize::new(g.width, g.height))?;
                 let _ = recall_trace::fit_if_needed(&w, geometry_seq, fit_current);
             }
             // Manual launches open the note. Login launches stay in the tray until summoned.

@@ -53,6 +53,7 @@ pub(super) fn launched_by_autostart(args: impl IntoIterator<Item = impl AsRef<st
     args.into_iter().any(|arg| arg.as_ref() == AUTOSTART_FLAG)
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn with_hidden_login_flag(command: &str) -> Option<String> {
     if command
         .split_whitespace()
@@ -61,6 +62,51 @@ fn with_hidden_login_flag(command: &str) -> Option<String> {
         return None;
     }
     Some(format!("{} {AUTOSTART_FLAG}", command.trim_end()))
+}
+
+// Legacy Run values (and auto-launch's current writer) may leave a path with spaces unquoted.
+#[cfg(any(windows, test))]
+fn windows_login_command(command: &str) -> Option<String> {
+    let command = command.trim();
+    let (path, args) = if let Some(quoted) = command.strip_prefix('"') {
+        quoted.split_once('"')?
+    } else {
+        let lower = command.to_ascii_lowercase();
+        let end = lower
+            .match_indices(".exe")
+            .map(|(i, _)| i + 4)
+            .find(|&i| command[i..].is_empty() || command[i..].starts_with(char::is_whitespace))?;
+        command.split_at(end)
+    };
+    let args = args.trim();
+    // A flag embedded in a quoted argument is not an argument of its own.
+    let mut quoted = false;
+    let flagged = args
+        .split(|c: char| {
+            if c == '"' {
+                quoted = !quoted;
+            }
+            c.is_whitespace() && !quoted
+        })
+        .any(|arg| arg == AUTOSTART_FLAG || arg == r#""--autostart""#);
+    let needs_quotes = path.contains(char::is_whitespace) && !command.starts_with('"');
+    if flagged && !needs_quotes {
+        return None;
+    }
+    let mut updated = if command.starts_with('"') || needs_quotes {
+        format!(r#""{path}""#)
+    } else {
+        path.to_owned()
+    };
+    if !args.is_empty() {
+        updated.push(' ');
+        updated.push_str(args);
+    }
+    if !flagged {
+        updated.push(' ');
+        updated.push_str(AUTOSTART_FLAG);
+    }
+    Some(updated)
 }
 
 pub(super) fn apply_autostart(app: &AppHandle, enable: bool) -> Result<()> {
@@ -73,9 +119,17 @@ pub(super) fn apply_autostart(app: &AppHandle, enable: bool) -> Result<()> {
             // Keep the existing program path. Only add the flag that hides the window.
             return ensure_hidden_login_flag(&app.package_info().name);
         }
-        return manager
+        manager
             .enable()
-            .map_err(|e| format!("无法启用开机启动：{e}"));
+            .map_err(|e| format!("无法启用开机启动：{e}"))?;
+        #[cfg(windows)]
+        if let Err(error) = patch_windows_login_command(&app.package_info().name) {
+            manager
+                .disable()
+                .map_err(|e| format!("{error}；无法撤销开机启动：{e}"))?;
+            return Err(error);
+        }
+        return Ok(());
     }
     if !current {
         return Ok(());
@@ -114,7 +168,7 @@ fn patch_windows_login_command(app_name: &str) -> Result<()> {
     let current: String = key
         .get_value(app_name)
         .map_err(|e| format!("无法读取开机启动项：{e}"))?;
-    if let Some(updated) = with_hidden_login_flag(&current) {
+    if let Some(updated) = windows_login_command(&current) {
         key.set_value(app_name, &updated)
             .map_err(|e| format!("无法更新开机启动项：{e}"))?;
     }
@@ -250,6 +304,25 @@ mod tests {
         assert!(launched_by_autostart(["jotmori.exe", "--autostart"]));
         assert!(!launched_by_autostart(["jotmori.exe"]));
         assert!(!launched_by_autostart(["jotmori.exe", "--minimized"]));
+    }
+
+    #[test]
+    fn windows_login_quotes_only_the_executable_and_repairs_old_flagged_entries() {
+        let path = r"C:\Users\Alice Smith\AppData\Local\Jotmori\jotmori.exe";
+        let expected = format!(r#""{path}" --autostart"#);
+        for old in [
+            path.to_owned(),
+            format!("{path} --autostart"),
+            format!(r#""{path}""#),
+        ] {
+            assert_eq!(windows_login_command(&old), Some(expected.clone()));
+        }
+        assert_eq!(windows_login_command(&expected), None);
+        let args = r#"--profile "Alice Smith""#;
+        assert_eq!(
+            windows_login_command(&format!("{path} {args}")),
+            Some(format!(r#""{path}" {args} --autostart"#))
+        );
     }
 
     #[test]

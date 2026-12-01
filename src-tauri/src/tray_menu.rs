@@ -25,8 +25,36 @@ pub struct TrayLabels {
     pub quit: &'static str,
 }
 
+#[cfg(windows)]
+fn system_locale() -> String {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetUserDefaultLocaleName(name: *mut u16, capacity: i32) -> i32;
+    }
+    let mut name = [0; 85]; // LOCALE_NAME_MAX_LENGTH, including NUL.
+    let count = unsafe { GetUserDefaultLocaleName(name.as_mut_ptr(), name.len() as i32) };
+    String::from_utf16_lossy(&name[..(count as usize).saturating_sub(1)])
+}
+
+#[cfg(not(windows))]
+fn system_locale() -> String {
+    ["LC_ALL", "LANG"]
+        .into_iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .find(|value| !value.is_empty())
+        .unwrap_or_default()
+}
+
+fn uses_english(setting: &str, system: impl FnOnce() -> String) -> bool {
+    if setting != "system" {
+        return setting.eq_ignore_ascii_case("en-US");
+    }
+    let language = system();
+    !language.is_empty() && !language.to_ascii_lowercase().starts_with("zh")
+}
+
 pub fn tray_labels(locale: &str) -> TrayLabels {
-    if locale.eq_ignore_ascii_case("en-US") {
+    if uses_english(locale, system_locale) {
         TrayLabels {
             open: "Open Jotmori",
             new_note: "New note",
@@ -59,6 +87,10 @@ fn tray_title(title: &str, fallback: &str) -> String {
     const LIMIT: usize = 36;
     let title = title.trim_matches(|c: char| c.is_control() || c.is_whitespace());
     if title.is_empty() {
+        return fallback.to_owned();
+    }
+    let (title, _) = notes_core::search::display_title_and_preview(title);
+    if title == "未命名" {
         return fallback.to_owned();
     }
     let mut chars = title.chars().map(|c| {
@@ -143,6 +175,36 @@ mod tests {
             (en.new_note, en.capture_clipboard, en.pin),
             ("New note", "Capture clipboard", "Always on top")
         );
+    }
+
+    #[test]
+    fn system_language_tracks_chinese_and_other_locales() {
+        for (system, english) in [
+            ("en-GB", true),
+            ("fr_FR.UTF-8", true),
+            ("zh-Hant", false),
+            ("ZH_CN.UTF-8", false),
+            ("", false),
+        ] {
+            assert_eq!(uses_english("system", || system.into()), english);
+        }
+        assert!(uses_english("en-US", || panic!("explicit locale")));
+        assert!(!uses_english("zh-CN", || panic!("explicit locale")));
+    }
+
+    #[test]
+    fn titles_use_markdown_display_text_and_localized_fallback() {
+        let fallback = tray_labels("en-US").untitled;
+        for title in ["", "未命名", "  未命名  "] {
+            assert_eq!(tray_title(title, fallback), "Untitled");
+        }
+        for (source, expected) in [
+            ("# **Heading**", "Heading"),
+            ("`a_b`", "a_b"),
+            ("#tag", "#tag"),
+        ] {
+            assert_eq!(tray_title(source, fallback), expected);
+        }
     }
 
     #[test]
