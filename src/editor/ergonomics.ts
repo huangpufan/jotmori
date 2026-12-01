@@ -1,3 +1,6 @@
+import { closeFence, wrapSelection } from './autopair';
+import { insertTableRow } from './table-edit';
+import { lineStart, lineEnd, splice, lineEnding, lineCommand, codeCommand, type LineAction } from './line-ops';
 import { clipboardText } from './html';
 import { deletionRange } from './offsets';
 import type { SelectionBridge } from './selection-bridge';
@@ -13,16 +16,6 @@ export type { EditorCommand } from './types';
 
 const listPrefix = /^([ \t]*)([-*+]|(\d{1,9})([.)]))([ \t]+)(?:\[([ xX])\]([ \t]+|$))?/;
 const quotePrefix = /^[ \t]*(?:>[ \t]*)+/;
-
-function lineStart(text: string, position: number) {
-  while (position > 0 && text[position - 1] !== '\r' && text[position - 1] !== '\n') position--;
-  return position;
-}
-
-function lineEnd(text: string, position: number) {
-  const next = text.slice(position).search(/[\r\n]/);
-  return next === -1 ? text.length : position + next;
-}
 
 // Scan physical lines through the selection. Container indentation is measured
 // in columns, so a tab after a list marker counts from that marker's column.
@@ -148,11 +141,6 @@ export function touchesFence(text: string, start: number, end: number) {
     at = lines.lastIndex;
   }
   return false;
-}
-
-function splice(text: string, from: number, to: number, inserted: string, inputType: string,
-  start = from + inserted.length, end = start, direction: Selection['direction'] = 'none'): EditorCommand {
-  return { text: text.slice(0, from) + inserted + text.slice(to), selection: { start, end, direction }, inputType };
 }
 
 export function smartEnter(text: string, selection: Selection): EditorCommand | null {
@@ -372,13 +360,106 @@ interface EditingActions {
   replaceRenderedSelection(selection: Selection, replacement: string, inputType: string, before?: Selection, finish?: 'resume' | 'paste' | 'caret'): void;
 }
 
+function formatShortcut(e: KeyboardEvent, text: string, selection: Selection) {
+  if ((!e.ctrlKey && !e.metaKey) || e.altKey) return null;
+  const key = e.key.toLowerCase();
+  if (!e.shiftKey && key === 'k') return insertLink(text, selection);
+  const shortcuts: Partial<Record<string, InlineFormat>> = { b: '**', i: '*', e: '`' };
+  const marker = e.shiftKey ? (key === 'x' || key === 's' ? '~~' : undefined) : shortcuts[key];
+  return marker ? toggleFormat(text, selection, marker) : null;
+}
+
+function lineShortcut(e: KeyboardEvent): LineAction | undefined {
+  if (e.altKey && !e.ctrlKey && !e.metaKey) {
+    if (e.key === 'ArrowDown') return e.shiftKey ? 'duplicate' : 'down';
+    if (e.key === 'ArrowUp' && !e.shiftKey) return 'up';
+  }
+  if ((!e.ctrlKey && !e.metaKey) || e.altKey) return;
+  if (e.shiftKey && e.key.toLowerCase() === 'k') return 'delete';
+  if (!e.shiftKey && e.key === 'Enter') return 'task';
+  if (!e.shiftKey && /^[0-6]$/.test(e.key)) return Number(e.key);
+}
+
 export function editingHandlers(editor: EditingActions, tree: RenderTree, bridge: SelectionBridge,
   caretGeometry: CaretGeometry) {
   const { preview, input } = tree;
+  function tableKey(e: KeyboardEvent, cell: HTMLTableCellElement) {
+    const row = cell.parentElement as HTMLTableRowElement, table = row.closest('table')!;
+    const selection = editor.getSelection();
+    if (e.shiftKey && e.key === 'Enter') {
+      const padding = tree.cellPadding(input.parentElement!) ?? { before: '', after: '' };
+      const at = selection.start + padding.before.length + 4;
+      const cmd = splice(editor.text, selection.start, selection.end, padding.before + '<br>' + padding.after,
+        'insertReplacementText', at);
+      // A virtual short-row cell needs its real separators before input observers run.
+      editor.applyCommand(cmd, cmd.inputType, true, !!padding.before);
+      return;
+    }
+    const columns = table.rows[0].cells.length;
+    const index = row.rowIndex * columns + cell.cellIndex;
+    const next = index + (e.key === 'Enter' ? columns : e.shiftKey ? -1 : 1);
+    if (next < 0) return;
+    const target = table.rows[Math.floor(next / columns)]?.cells[next % columns];
+    if (target) {
+      const leaf = tree.leaves(target)[0];
+      if (leaf) editor.activateLeaf(leaf, 0);
+      return;
+    }
+    let point = selection.start;
+    if (row.rowIndex === 0) {
+      const end = lineEnd(editor.text, point);
+      point = end + lineEnding(editor.text, end).length;
+    }
+    const ordinal = [...preview.querySelectorAll('table')].indexOf(table);
+    const rowText = editor.text.slice(lineStart(editor.text, point), lineEnd(editor.text, point));
+    // A completely empty unframed row looks like a framed short row. Its
+    // delimiter line still records the table's original pipe style.
+    let style = point;
+    if (/^[ \t>|]*$/.test(rowText)) {
+      const first = tree.leaves(table.rows[0])[0];
+      const headerEnd = lineEnd(editor.text, tree.ranges.get(first)!.start);
+      style = headerEnd + lineEnding(editor.text, headerEnd).length;
+    }
+    const cmd = insertTableRow(editor.text, point, columns, next % columns, style);
+    if (cmd && editor.applyCommand(cmd, cmd.inputType, true, true)) {
+      const rows = preview.querySelectorAll('table')[ordinal]?.rows;
+      const target = rows?.[rows.length - 1]?.cells[next % columns];
+      const leaf = target && tree.leaves(target)[0];
+      if (leaf && !leaf.contains(input)) editor.activateLeaf(leaf, 0);
+    }
+  }
+
   function fieldKey(e: KeyboardEvent) {
     if (e.isComposing || editor.composing || input.readOnly || input.disabled) return;
     let command: EditorCommand | null = null;
+    const action = lineShortcut(e);
+    if (action !== undefined) {
+      command = lineCommand(editor.text, editor.getSelection(), action);
+      if (command) {
+        e.preventDefault();
+        editor.applyCommand(command, command.inputType, true, editor.mode === 'local');
+      } else if (action !== 0) e.preventDefault();
+      return;
+    }
     if (!e.altKey && !e.ctrlKey && !e.metaKey) {
+      if (editor.mode === 'local' && (e.key === 'Tab' || e.key === 'Enter')) {
+        const cell = input.closest<HTMLTableCellElement>('td,th');
+        const code = input.closest<HTMLElement>('pre > code');
+        if (cell && input.parentElement?.classList.contains('table-cell-content')) {
+          if (e.key === 'Tab' && e.shiftKey && cell.cellIndex === 0 && (cell.parentElement as HTMLTableRowElement).rowIndex === 0) return;
+          e.preventDefault();
+          tableKey(e, cell);
+          return;
+        }
+        if (code && (e.key === 'Tab' || !e.shiftKey)) {
+          e.preventDefault();
+          const continuation = tree.fences.get(code)?.continuation ?? editor.prefix.slice(lineStart(editor.prefix, editor.prefix.length));
+          command = codeCommand(editor.text, editor.getSelection(), editor.prefix.length, continuation, e.key, e.shiftKey);
+          if (command) editor.applyCommand(command, command.inputType, true);
+          return;
+        }
+      }
+      if (input.selectionStart !== input.selectionEnd) command = wrapSelection(editor.text, editor.getSelection(), e.key);
       if (!e.shiftKey && editor.mode === 'local' && input.selectionStart === input.selectionEnd) {
         if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && caretGeometry.moveToNeighbor(e.key === 'ArrowDown')) {
           e.preventDefault();
@@ -389,15 +470,13 @@ export function editingHandlers(editor: EditingActions, tree: RenderTree, bridge
         }
       }
       if (!e.shiftKey && e.key === 'Enter' && !editor.appendBreak) {
-        command = smartEnter(editor.text, editor.getSelection());
+        command = closeFence(editor.text, editor.getSelection());
+        if (command) command.reparse = editor.mode === 'local';
+        else command = smartEnter(editor.text, editor.getSelection());
       }
       if (e.key === 'Tab' && !editor.appendBreak) command = indentList(editor.text, editor.getSelection(), e.shiftKey);
     } else if ((e.ctrlKey || e.metaKey) && !e.altKey) {
-      const key = e.key.toLowerCase();
-      const shortcuts: Partial<Record<string, InlineFormat>> = { b: '**', i: '*', e: '`' };
-      const marker = e.shiftKey ? (key === 'x' || key === 's' ? '~~' : undefined) : shortcuts[key];
-      if (marker) command = toggleFormat(editor.text, editor.getSelection(), marker);
-      if (!e.shiftKey && key === 'k') command = insertLink(editor.text, editor.getSelection());
+      command = formatShortcut(e, editor.text, editor.getSelection());
     }
     if (command) {
       e.preventDefault();
@@ -447,7 +526,7 @@ export function editingHandlers(editor: EditingActions, tree: RenderTree, bridge
   }
 
   function previewPaste(e: ClipboardEvent) {
-    if (e.target === input || input.readOnly || input.disabled || editor.composing) return;
+    if (e.target instanceof HTMLInputElement || e.target === input || input.readOnly || input.disabled || editor.composing) return;
     const text = clipboardText(e.clipboardData);
     if (text === undefined) return;
     e.preventDefault();
@@ -462,7 +541,7 @@ export function editingHandlers(editor: EditingActions, tree: RenderTree, bridge
   }
 
   function previewCut(e: ClipboardEvent) {
-    if (e.target === input || input.disabled || input.readOnly || editor.composing) return;
+    if (e.target instanceof HTMLInputElement || e.target === input || input.disabled || input.readOnly || editor.composing) return;
     const selection = bridge.renderedSelection();
     if (!selection || !e.clipboardData) return;
     e.clipboardData.setData('text/plain', window.getSelection()!.toString());
@@ -471,15 +550,23 @@ export function editingHandlers(editor: EditingActions, tree: RenderTree, bridge
 
   function previewKey(e: KeyboardEvent) {
     const target = e.target instanceof Element ? e.target : preview;
-    if (target === input || target.closest('button') || input.disabled || input.readOnly || editor.composing) return;
+    if (target === input || target.closest('button,input') || input.disabled || input.readOnly || editor.composing) return;
     const selection = bridge.renderedSelection();
     const deletion = e.key === 'Backspace' || e.key === 'Delete';
     const typing = !e.ctrlKey && !e.metaKey && !e.altKey && Array.from(e.key).length === 1;
-    const ime = e.isComposing || e.key === 'Process';
+    const ime = e.key === 'Process';
     const pasteEnter = editor.afterPaste && target === preview && e.key === 'Enter';
     if (ime) {
       if (!selection) editor.resumeAt(bridge.keyboardSelection(target, editor.getSelection(), editor.text.length));
       return;
+    }
+    if (selection && selection.start !== selection.end) {
+      const command = typing ? wrapSelection(editor.text, selection, e.key) : formatShortcut(e, editor.text, selection);
+      if (command) {
+        e.preventDefault();
+        editor.applyCommand(command, command.inputType, true, true, selection);
+        return;
+      }
     }
     if (typing || deletion || (e.key === 'Enter' && (selection || pasteEnter))) {
       e.preventDefault();

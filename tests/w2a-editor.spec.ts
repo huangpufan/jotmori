@@ -364,3 +364,91 @@ test('find preedit preserves reading mode and updates localized status on commit
   await page.evaluate(() => window.w2a.bar.setLocale('en-US'));
   await expect(status).toHaveText('No matches');
 });
+
+test('Tab across the last cell appends one CRLF row, focuses its first cell and undoes once', async ({ page }) => {
+  const text = '| A | B |\r\n| --- | --- |\r\n| 1 | 2 |\r\n\r\nkeep';
+  const rev = await openNote(page, text);
+  await page.locator('td').first().click();
+  await page.keyboard.press('Tab');
+  await expect(page.locator('td').nth(1).locator('#editor')).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(page.locator('td').nth(2).locator('#editor')).toBeFocused();
+  await persisted(page, text.replace('2 |', '2 |\r\n|  |  |'), rev + 1);
+  await page.keyboard.press('Control+z');
+  await persisted(page, text, rev + 2);
+});
+
+test('formats a backwards reading selection, then restores the original range on undo', async ({ page }) => {
+  const text = '# note\r\n\r\nkeep 😀words!';
+  const rev = await openNote(page, text);
+  const leaf = page.locator('p.markdown-leaf');
+  await leaf.focus();
+  await leaf.evaluate(el => getSelection()!.setBaseAndExtent(el.firstChild!, 12, el.firstChild!, 5));
+  await page.keyboard.press('Control+b');
+  await persisted(page, text.replace('😀words', '**😀words**'), rev + 1);
+  await page.keyboard.press('Control+z');
+  await persisted(page, text, rev + 2);
+  const note = await stored(page);
+  expect([note.selection_start, note.selection_end]).toEqual([text.indexOf('😀'), text.indexOf('!')]);
+});
+
+test('edits a quoted fence language in place and preserves indentation on Enter', async ({ page }) => {
+  const text = '> ```ts\r\n>   code\r\n> ```';
+  await component(page, text);
+  const pre = page.locator('pre');
+  await pre.hover();
+  await pre.getByRole('button', { name: '编辑代码语言' }).click();
+  const info = pre.getByRole('textbox', { name: '编辑代码语言' });
+  await info.fill('rust'); await info.press('Enter');
+  await expect(pre.locator('.code-copy')).toHaveAttribute('data-lang', 'rust');
+  await pre.locator('code').click();
+  await page.keyboard.press('End'); await page.keyboard.press('Enter');
+  expect(await page.evaluate(() => [window.w2a.editor.text, window.w2a.events]))
+    .toEqual([text.replace('ts', 'rust').replace('code', 'code\r\n>   '), ['beforeinput','input','beforeinput','input']]);
+});
+
+test('whole-word regex toggles handle invalid input and replace the two complete words once', async ({ page }) => {
+  await component(page, '# A\r\n\r\ncat cats dog');
+  await page.evaluate(() => { window.w2a.bar.setLocale('en-US'); window.w2a.bar.open(true); });
+  const bar = page.getByRole('search');
+  await bar.getByRole('button', { name: 'Regular expression' }).click();
+  await bar.getByRole('button', { name: 'Whole word' }).click();
+  const query = bar.getByRole('textbox').first();
+  await query.fill('[');
+  await expect(query).toHaveAttribute('aria-invalid', 'true');
+  await expect(bar.locator('output')).toHaveText('Invalid regex');
+  await query.fill('cat|dog');
+  await expect(bar.locator('output')).toHaveText('1 / 2');
+  await bar.getByRole('textbox').nth(1).fill('pet');
+  await bar.getByRole('button', { name: 'Replace all', exact: true }).click();
+  expect(await page.evaluate(() => [window.w2a.editor.text, window.w2a.events]))
+    .toEqual(['# A\r\n\r\npet cats pet', ['beforeinput','input']]);
+});
+
+test('moving a list item in local mode carries its children and undoes in one saved revision', async ({ page }) => {
+  const a = '- first\r\n  - child', b = '- second\r\n  - other';
+  const text = a + '\r\n' + b;
+  const revision = await openNote(page, text);
+  await page.getByText('second', { exact: true }).click();
+  await page.keyboard.press('Alt+ArrowUp');
+  await persisted(page, b + '\r\n' + a, revision + 1);
+  await expect(page.locator('#editor')).toHaveValue('second');
+  await page.keyboard.press('Control+z');
+  await persisted(page, text, revision + 2);
+});
+
+test('typing a fence and Enter in source mode inserts a matched pair in a single saved edit', async ({ page }) => {
+  const text = '# note\r\n\r\n> ';
+  const rev = await openNote(page, text);
+  await page.keyboard.press('Control+a');
+  await page.locator('#editor').press('Control+End');
+  await page.keyboard.insertText('```ts');
+  const opened = text + '```ts';
+  await persisted(page, opened, rev + 1);
+  await page.keyboard.press('Enter');
+  await persisted(page, opened + '\r\n> \r\n> ```', rev + 2);
+  const note = await stored(page);
+  expect(note.selection_start).toBe(opened.length + 4);
+  await page.keyboard.press('Control+z');
+  await persisted(page, opened, rev + 3);
+});

@@ -1,3 +1,5 @@
+import { lineStart } from './line-ops';
+import { tableCell, tablePieces } from './table-edit';
 import { marked, type Token, type Tokens, type TokensList, type Links } from 'marked';
 import type { Selection } from '../history';
 import { icon } from '../icons';
@@ -49,12 +51,17 @@ export class RenderTree {
   }
   readonly fences = new WeakMap<HTMLElement, { continuation: string; empty: boolean }>();
   private missingCells = new WeakMap<HTMLElement, { before: string; after: string }>();
+  cellPadding(leaf: HTMLElement) {
+    return this.missingCells.get(leaf);
+  }
   private copyLabels = new WeakMap<HTMLButtonElement, CopyLabel>();
   private copyTimers = new Set<ReturnType<typeof setTimeout>>();
 
   constructor(readonly input: HTMLTextAreaElement, readonly preview: HTMLElement,
     private registry: { readonly text: string; readonly composing: boolean; ranges: WeakMap<HTMLElement, SourceRange>; links: Links;
-      getSelection(): Selection; resumeAt(selection: Selection): void },
+      getSelection(): Selection; resumeAt(selection: Selection): void;
+      leafShift(leaf: HTMLElement, start: number): number;
+      replaceRange(start: number, end: number, replacement: string): boolean; render(): void },
     private labels: MarkdownEditorLabels, private signal: AbortSignal) {
     const materialize = () => {
       const leaf = input.parentElement;
@@ -204,7 +211,81 @@ export class RenderTree {
     if (!current) throw new Error('Edited code block is unavailable');
     return current.text;
   }
-  private addCodeCopy(code: HTMLElement, token: Tokens.Code, root: Token) {
+  private languageBadge(copy: HTMLButtonElement, code: HTMLElement, delimiter: string, hasNewline: boolean) {
+    // The passive badge is painted by CSS. Mount its native control when the
+    // block receives pointer or keyboard focus, in the same grid cell.
+    const pre = code.parentElement!;
+    const badge = document.createElement('button');
+    badge.type = 'button'; badge.className = 'code-language';
+    badge.textContent = copy.dataset.lang!;
+    const locked = () => this.signal.aborted || this.input.readOnly || this.input.disabled || this.registry.composing;
+    const show = () => {
+      if (locked() || pre.querySelector('.code-language')) return;
+      badge.title = badge.ariaLabel = document.documentElement.lang === 'en-US' ? 'Edit code language' : '编辑代码语言';
+      copy.before(badge);
+    };
+    pre.addEventListener('pointerenter', show);
+    pre.addEventListener('focusin', show);
+    const hide = () => { if (!pre.matches(':hover,:focus-within')) badge.remove(); };
+    pre.addEventListener('pointerleave', hide);
+    pre.addEventListener('focusout', () => queueMicrotask(hide));
+    badge.onclick = event => {
+      event.stopPropagation();
+      if (locked()) return;
+      const generation = this.generation;
+      const text = this.registry.text, range = this.ranges.get(code)!;
+      const body = range.start + this.registry.leafShift(code, range.start);
+      let end = body;
+      if (hasNewline) {
+        const row = lineStart(text, body);
+        end = row - (text.slice(row - 2, row) === '\r\n' ? 2 : 1);
+      }
+      const row = lineStart(text, end);
+      const opening = text.slice(row, end);
+      const marker = opening.indexOf(delimiter);
+      if (marker < 0) return;
+      const raw = opening.slice(marker + delimiter.length);
+      const start = end - raw.trimStart().length;
+      const previous = raw.trim();
+      const field = document.createElement('input');
+      field.className = 'code-language'; field.value = previous; field.ariaLabel = badge.ariaLabel;
+      badge.replaceWith(field);
+      let composing = false;
+      field.addEventListener('compositionstart', () => { composing = true; });
+      field.addEventListener('compositionend', () => { composing = false; });
+      const finish = (save: boolean, focus: boolean) => {
+        if (!field.isConnected) return;
+        if (save && !locked() && !composing && this.generation === generation && this.registry.text === text && previous !== field.value) {
+          if (delimiter[0] === '`' && field.value.includes('`')) {
+            field.setAttribute('aria-invalid', 'true');
+            if (focus) return;
+          } else {
+            // Removing a focused control can synchronously fire blur in Chromium.
+            field.onblur = null;
+            if (this.registry.replaceRange(start, start + previous.length, field.value)) {
+              this.registry.render();
+              if (focus) this.preview.focus({ preventScroll: true });
+              return;
+            }
+          }
+        }
+        field.onblur = null;
+        field.replaceWith(badge);
+        if (focus) badge.focus({ preventScroll: true });
+      };
+      field.onblur = () => finish(true, false);
+      field.onkeydown = e => {
+        if (composing || e.isComposing || this.registry.composing) return;
+        if (e.key === 'Escape' || e.key === 'Enter') {
+          e.preventDefault(); e.stopPropagation();
+          finish(e.key === 'Enter', true);
+        }
+      };
+      field.onclick = field.onpointerdown = e => e.stopPropagation();
+      field.focus(); field.select();
+    };
+  }
+  private addCodeCopy(code: HTMLElement, token: Tokens.Code, root: Token, fence: RegExpMatchArray | null) {
     const pre = code.parentElement!;
     const language = [...code.classList].find(c => c.startsWith('language-'))?.slice(9);
     const button = document.createElement('button');
@@ -236,6 +317,7 @@ export class RenderTree {
       finally { button.disabled = false; }
     };
     pre.append(button);
+    if (language && fence) this.languageBadge(button, code, fence[1], fence[0].endsWith('\n'));
   }
   private mark(element: HTMLElement, start: number, end: number, source: string) {
     if (element instanceof HTMLInputElement) { this.taskMarkers.set(element, start); return; }
@@ -377,7 +459,7 @@ export class RenderTree {
           const continuation = fenceContinuation(this.text, this.ranges.get(code)!.start, fence[1]);
           this.fences.set(code, { continuation, empty: !!closing && closing.index < start });
         }
-        this.addCodeCopy(code, token as Tokens.Code, root);
+        this.addCodeCopy(code, token as Tokens.Code, root, fence);
       }
     } else if (type === 'paragraph' || type === 'text') {
       const paragraph = block.querySelector<HTMLElement>('p');
@@ -394,27 +476,13 @@ export class RenderTree {
         const cells = domRows[domRow++]?.cells;
         if (cells) {
           // Keep empty columns in the index and only split on unescaped pipes.
-          const row = line.trimEnd();
-          const pieces = [...row.matchAll(/((?:\\.|[^|\\]|\\$)*)(?:\||$)/g)].filter(m => m[0].length);
-          const opening = row.trimStart().startsWith('|');
-          if (opening) pieces.shift();
-          const last = pieces.at(-1);
-          const closing = last && last[0].length > last[1].length;
-          const insertion = rowOffset + row.length - (closing ? 1 : 0);
+          const parts = tablePieces(line);
           Array.from(cells).forEach((cell, index) => {
             const leaf = document.createElement('span'); leaf.className = 'table-cell-content';
             leaf.append(...cell.childNodes); cell.append(leaf);
-            const piece = pieces[index];
-            if (piece) {
-              const rawCell = piece[1], content = rawCell.trim();
-              const padding = content ? rawCell.length - rawCell.trimStart().length : Math.ceil(rawCell.length / 2);
-              const from = rowOffset + piece.index + padding;
-              mark(leaf, from, from + content.length);
-            } else {
-              const separator = closing ? '| ' : opening && !last ? ' ' : ' | ';
-              this.missingCells.set(leaf, { before: separator + '| '.repeat(index - pieces.length), after: closing ? ' ' : '' });
-              mark(leaf, insertion, insertion);
-            }
+            const { start, end, padding } = tableCell(parts, index);
+            if (padding) this.missingCells.set(leaf, padding);
+            mark(leaf, rowOffset + start, rowOffset + end);
           });
         }
         rowOffset += line.length + 1;

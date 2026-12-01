@@ -56,3 +56,35 @@
 }
 .jot-find-bar button:not(:disabled):hover { background: var(--hover); }
 .jot-find-bar output { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.markdown-document blockquote[data-callout] {
+  --callout-color: #487bac;
+  border-inline-start-color: var(--callout-color);
+  background: color-mix(in srgb, var(--callout-color) 7%, transparent);
+}
+.markdown-document blockquote[data-callout="tip"] { --callout-color: #36806a; }
+.markdown-document blockquote[data-callout="important"] { --callout-color: #8064a6; }
+.markdown-document blockquote[data-callout="warning"] { --callout-color: #a47922; }
+.markdown-document blockquote[data-callout="caution"] { --callout-color: #b45b58; }
+.jot-find-bar { grid-template-columns: minmax(0, 1fr) auto auto auto; }
+.jot-find-bar > input { grid-column: span 2; }
+.jot-find-bar > label { grid-area: 2 / 1; }
+.find-options { grid-area: 2 / 2; display: flex; align-items: center; gap: 3px; }
+.jot-find-bar > label + button { grid-area: 2 / 3; }
+.jot-find-bar > label + button + button { grid-area: 2 / 4; }
+.find-options button[aria-pressed="true"] { color: var(--blue); border-color: currentColor; }
+.jot-find-bar input[aria-invalid="true"] { border-color: #b45b58; }
+.markdown-document .markdown-block pre:has(> .code-copy[data-lang]) {
+  grid-template-columns: minmax(0, 1fr) min(7ch, 20%) auto;
+}
+.markdown-document .markdown-block pre > .code-copy[data-lang] { grid-column: 3; grid-row: 1; position: relative; inset: auto; }
+.code-copy[data-lang]::before {
+  position: absolute; inset-inline-end: calc(100% + 6px); pointer-events: none;
+}
+pre:has(> .code-language) > .code-copy::before { visibility: hidden; }
+pre > .code-language {
+  grid-area: 1 / 2; align-self: start; min-width: 0; width: 100%; height: 26px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--muted); background: transparent; font: 11px/1.3 monospace;
+}
+pre > button.code-language { cursor: pointer; text-align: end; }
+pre > input.code-language { color: var(--ink); border: 1px solid var(--line); }

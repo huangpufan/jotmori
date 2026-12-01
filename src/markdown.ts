@@ -9,6 +9,7 @@ import { CaretGeometry } from './editor/caret-geometry';
 import { paintMatches, revealRange, validRange } from './editor/find-view';
 export type { MarkdownEditorLabels, EditorCommand } from './editor/types';
 import type { Selection } from './history';
+import { wrapSelection } from './editor/autopair';
 import { editingHandlers, smartEnter } from './editor/ergonomics';
 import { FindReplaceController, type FindMatch, type FindOptions } from './editor/find-replace';
 import { taskAtPointer, toggleTask } from './editor/task-toggle';
@@ -81,7 +82,7 @@ export class MarkdownEditor {
       applyCommand: this.applyCommand.bind(this), applyFieldEdit: this.applyFieldEdit.bind(this),
       replaceRenderedSelection: this.replaceRenderedSelection.bind(this),
       appendAtEnd: this.appendAtEnd.bind(this), clearAfterPaste: () => { this.afterPaste = false; },
-      leafShift: this.leafShift.bind(this),
+      leafShift: this.leafShift.bind(this), replaceRange: this.replaceRange.bind(this),
     };
     this.tree = new RenderTree(input, this.preview, actions, this.labels, signal);
     this.bridge = new SelectionBridge(this.tree, actions.leafShift);
@@ -102,7 +103,7 @@ export class MarkdownEditor {
     this.observer.observe(this.preview);
     input.addEventListener('input', event => {
       const type = (event as InputEvent).inputType;
-      if (type === 'insertLineBreak' || type === 'insertParagraph') {
+      if (!this.applyingCommand && (type === 'insertLineBreak' || type === 'insertParagraph')) {
         const prefix = this.tree.fences.get(input.parentElement!)?.continuation;
         const at = input.selectionStart;
         if (prefix && input.value[at - 1] === '\n') input.setRangeText(prefix, at, at, 'end');
@@ -140,6 +141,16 @@ export class MarkdownEditor {
       });
     }, { signal });
     const keys = editingHandlers(actions, this.tree, this.bridge, this.caret);
+    // Text services can insert a character without sending a printable keydown.
+    input.addEventListener('beforeinput', e => {
+      if (e.defaultPrevented || !e.cancelable || e.inputType !== 'insertText' || !e.data || e.isComposing ||
+          this.composing || input.disabled || input.readOnly || input.selectionStart === input.selectionEnd) return;
+      const command = wrapSelection(this.text, this.getSelection(), e.data);
+      if (!command) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      this.applyCommand(command, command.inputType, true);
+    }, { capture: true, signal });
     input.addEventListener('keydown', e => {
       keys.fieldKey(e);
       // Marked may trim the trailing padding from an empty list marker,
@@ -185,14 +196,15 @@ export class MarkdownEditor {
     }, { signal });
     this.preview.addEventListener('cut', keys.previewCut, { signal });
     const beginReadingIME = (target: EventTarget | null) => {
-      if (this.mode !== 'reading' || input.readOnly || input.disabled || !(target instanceof Element) || target.closest('button')) return false;
+      if (this.mode !== 'reading' || input.readOnly || input.disabled || !(target instanceof Element) || target.closest('button,input')) return false;
       const range = this.bridge.renderedSelection() ?? this.bridge.keyboardSelection(target, this.selection, this.text.length);
       window.getSelection()?.removeAllRanges();
       this.resumeAt(range);
       return true;
     };
     this.preview.addEventListener('keydown', e => {
-      if ((e.isComposing || e.key === 'Process' || e.key === 'Unidentified') && beginReadingIME(e.target)) return;
+      if ((e.key === 'Process' || e.key === 'Unidentified') && beginReadingIME(e.target)) return;
+      if (e.isComposing) return;
       keys.previewKey(e);
     }, { signal, capture: true });
     // Some IMEs start on the reading surface without a preceding keydown.
@@ -339,12 +351,13 @@ export class MarkdownEditor {
     const { text, selection } = next;
     const left = this.prefix.length, right = text.length - this.suffix.length;
     const removedLocalPrefix = fromKeyboard && this.mode === 'local' && !text.startsWith(this.prefix);
+    const rebindCell = (next.reparse ?? defaultReparse) && this.tree.cellPadding(this.input.parentElement!);
     if (!this.editing) {
       const hadFocus = this.preview.contains(document.activeElement);
       this.sourceText = text; this.selection = selection;
       this.render();
       if (hadFocus && !this.preview.contains(document.activeElement)) this.preview.focus({ preventScroll: true });
-    } else if (selection.start >= left && selection.end <= right && text.startsWith(this.prefix) && text.endsWith(this.suffix)) {
+    } else if (!rebindCell && selection.start >= left && selection.end <= right && text.startsWith(this.prefix) && text.endsWith(this.suffix)) {
       if (!fromKeyboard) { this.appendBreak = false; this.emptyFence = false; }
       this.field.setField(text.slice(left, right), text, left);
       this.field.selectField(selection.start - left, selection.end - left, selection.direction);

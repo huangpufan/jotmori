@@ -165,6 +165,8 @@ export function markChildBlock(target: HTMLElement, token: Token, mark: Mark, ma
 
 export function markQuote(quote: HTMLElement, token: Tokens.Blockquote, mark: Mark, markBlock: MarkBlock) {
   const { raw, text: body } = token;
+  const callout = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]/i.exec(body);
+  if (callout) quote.dataset.callout = callout[1].toLowerCase();
   const offsets = containerOffsets(raw, body, line => line.match(/^ {0,3}>/)?.[0].length ?? 0);
   const children = [...quote.children] as HTMLElement[];
   const original: Mark = (el, start, end) => mark(el, offsets[start], offsets[end]);

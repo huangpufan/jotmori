@@ -2,24 +2,28 @@ import { createI18n, type ResolvedLocale } from '../i18n';
 import type { EditMode } from './types';
 
 export interface FindMatch { start: number; end: number }
-export interface FindOptions { caseSensitive?: boolean }
+export interface FindOptions { caseSensitive?: boolean; regex?: boolean; wholeWord?: boolean }
 
 export const MAX_FIND_MATCHES = 2000;
 
-function literalPattern(query: string, options: FindOptions) {
+function findPattern(query: string, options: FindOptions) {
   // Match the original string. Lowercasing an entire note can change its UTF-16 length.
   const literal = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(literal, options.caseSensitive ? 'gu' : 'giu');
+  const source = options.regex ? query : literal;
+  try {
+    return new RegExp(options.wholeWord ? '\\b(?:' + source + ')\\b' : source, options.caseSensitive ? 'gu' : 'giu');
+  } catch { return null; }
 }
 
 function collectMatches(text: string, query: string, options: FindOptions) {
   const matches: FindMatch[] = [];
   if (query) {
-    const pattern = literalPattern(query, options);
-    let match;
-    while ((match = pattern.exec(text)) !== null) {
+    const pattern = findPattern(query, options);
+    if (!pattern) return { matches, truncated: false, invalid: true };
+    // matchAll advances zero-width matches by a Unicode code point.
+    for (const match of text.matchAll(pattern)) {
       if (matches.length === MAX_FIND_MATCHES) return { matches, truncated: true };
-      matches.push({ start: match.index, end: pattern.lastIndex });
+      matches.push({ start: match.index, end: match.index + match[0].length });
     }
   }
   return { matches, truncated: false };
@@ -42,6 +46,7 @@ export class FindReplaceController extends EventTarget {
   matches: FindMatch[] = [];
   private isTruncated = false;
   get truncated() { return this.isTruncated; }
+  invalid = false;
   index = -1;
   constructor(private editor: FindEditor, private paint: (matches: FindMatch[], active: number) => void) { super(); }
 
@@ -55,6 +60,7 @@ export class FindReplaceController extends EventTarget {
     const result = collectMatches(this.editor.text, this.query, this.options);
     this.matches = result.matches;
     this.isTruncated = result.truncated;
+    this.invalid = !!result.invalid;
     const next = this.matches.findIndex(m => m.start >= from);
     this.index = next < 0 && this.matches.length ? 0 : next;
     this.update();
@@ -83,19 +89,20 @@ export class FindReplaceController extends EventTarget {
   replaceAllMatches(query: string, replacement: string, options: FindOptions = {}) {
     const text = this.editor.text;
     if (!query) return 0;
-    const pattern = literalPattern(query, options);
-    const first = pattern.exec(text);
-    if (!first) return 0;
-    let end = pattern.lastIndex, count = 1;
-    const body = [replacement];
-    let match;
-    while ((match = pattern.exec(text)) !== null) {
-      body.push(text.slice(end, match.index), replacement);
-      end = pattern.lastIndex;
+    const pattern = findPattern(query, options);
+    if (!pattern) return 0;
+    let start = -1, end = 0, count = 0;
+    const body: string[] = [];
+    for (const match of text.matchAll(pattern)) {
+      if (start < 0) start = match.index;
+      else body.push(text.slice(end, match.index));
+      body.push(replacement);
+      end = match.index + match[0].length;
       count++;
     }
+    if (!count) return 0;
     const previous = this.matches;
-    if (!this.editor.replaceRange(first.index, end, body.join(''))) return 0;
+    if (!this.editor.replaceRange(start, end, body.join(''))) return 0;
     // The editor may have refreshed synchronously from its input event.
     if (this.matches === previous) this.refresh();
     return count;
@@ -129,7 +136,21 @@ export function createFindBar(host: HTMLElement, controller: FindReplaceControll
   const replaceRow = document.createElement('div');
   replaceRow.append(replacement, replace, all);
   const dismiss = button(close);
-  bar.append(query, status, dismiss, label, previous, next, replaceRow);
+  const toggle = (symbol: string) => {
+    const control = button(() => {
+      if (composing) return;
+      control.ariaPressed = String(control.ariaPressed !== 'true');
+      search();
+    });
+    control.textContent = symbol;
+    control.ariaPressed = 'false';
+    return control;
+  };
+  const whole = toggle('\\b'), regex = toggle('.*');
+  const modes = document.createElement('span');
+  modes.className = 'find-options';
+  modes.append(whole, regex);
+  bar.append(query, status, dismiss, label, previous, next, replaceRow, modes);
   host.append(bar);
   const i18n = createI18n(options.locale ?? 'zh-CN');
   const noMatches: Record<ResolvedLocale, string> = { 'zh-CN': '没有匹配项', 'en-US': 'No matches' };
@@ -143,6 +164,8 @@ export function createFindBar(host: HTMLElement, controller: FindReplaceControll
     replacement.placeholder = t('replacePlaceholder');
     query.setAttribute('aria-label', query.placeholder);
     replacement.setAttribute('aria-label', replacement.placeholder);
+    whole.title = whole.ariaLabel = locale === 'zh-CN' ? '全词匹配' : 'Whole word';
+    regex.title = regex.ariaLabel = locale === 'zh-CN' ? '正则表达式' : 'Regular expression';
     caseText.textContent = t('caseSensitive');
     previous.textContent = t('prevMatch');
     next.textContent = t('nextMatch');
@@ -154,11 +177,19 @@ export function createFindBar(host: HTMLElement, controller: FindReplaceControll
   function update() {
     const total = controller.matches.length;
     const matchCounter = `${counterNumber.format(controller.index + 1)} / ${counterNumber.format(total)}${controller.truncated ? '+' : ''}`;
-    status.value = !controller.query ? '' : total ? matchCounter : noMatches[i18n.getLocale()];
+    query.setAttribute('aria-invalid', String(controller.invalid));
+    const locale = i18n.getLocale();
+    const empty = controller.invalid ? (locale === 'zh-CN' ? '无效正则' : 'Invalid regex') : noMatches[locale];
+    status.value = !controller.query ? '' : total ? matchCounter : empty;
     previous.disabled = next.disabled = replace.disabled = all.disabled = !total;
   }
   setLocale(i18n.getLocale());
-  const search = () => { controller.search(query.value, { caseSensitive: casing.checked }); controller.reveal(); };
+  const search = () => {
+    controller.search(query.value, {
+      caseSensitive: casing.checked, wholeWord: whole.ariaPressed === 'true', regex: regex.ariaPressed === 'true',
+    });
+    controller.reveal();
+  };
   let composing = false;
   query.addEventListener('compositionstart', () => { composing = true; });
   query.addEventListener('compositionend', () => { composing = false; if (!bar.hidden) search(); });
