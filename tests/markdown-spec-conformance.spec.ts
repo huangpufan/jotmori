@@ -87,6 +87,28 @@ test.describe('XSS and DOMPurify', () => {
   });
 });
 
+test('keeps shell selectors and focus controls owned by the application', async ({ page }) => {
+  const result = await page.evaluate(() => {
+    const panelBody = document.createElement('div');
+    panelBody.id = 'panel-body';
+    document.body.append(panelBody);
+    const md = '<div id="panel-body" class="markdown-leaf station" data-start="1" tabindex="0" popover>note</div>\n\n' +
+      '<dialog open class="panel">note</dialog><label for="editor">editor</label>\n\n' +
+      '<h2 id="section-1">Section</h2>\n\n- [x] done';
+    window.__mdHarness.initialMode(md);
+    const note = document.querySelector('.writing')!;
+    const content = note.querySelector('.station')!;
+    return {
+      shell: document.querySelector('#panel-body') === panelBody,
+      attributes: content.getAttributeNames().sort(), classes: [...content.classList],
+      focusControls: note.querySelectorAll('dialog, label[for], [popover]').length,
+      anchor: note.querySelector('#section-1')?.textContent,
+      checkbox: !!note.querySelector('input[type="checkbox"][disabled][checked]'),
+    };
+  });
+  expect(result).toEqual({ shell: true, attributes: ['class'], classes: ['station'], focusControls: 0, anchor: 'Section', checkbox: true });
+});
+
 test('opens both sizes of every T4 stress note within budget and preserves its source', async ({ page }, info) => {
   const samples = [];
   for (const spec of pathological.classes) {

@@ -1,4 +1,5 @@
 import { Lexer, type Links, type Token } from 'marked';
+import { omittedParagraphPadding } from './safe-marked';
 
 interface Run { text: string; start: number; end: number }
 
@@ -82,8 +83,30 @@ export function inlineRuns(source: string, links: Links, tableCell = false): Run
       }
     }
   };
-  visit(lexer.inlineTokens(map?.value ?? source), 0);
-  return runs;
+  const value = map?.value ?? source;
+  const tokens = lexer.inlineTokens(value);
+  visit(tokens, 0);
+  if (tableCell) return runs;
+  const gaps = omittedParagraphPadding(links, value);
+  if (!gaps) return runs;
+  // Clip visible text at omitted physical columns, after mapping CRLF and
+  // escapes. Each surviving run retains its own original start and end.
+  const visible: Run[] = [];
+  let i = 0;
+  for (const run of runs) {
+    let start = run.start;
+    while (i < gaps.length) {
+      const from = offsets?.[gaps[i].start] ?? gaps[i].start;
+      const to = offsets?.[gaps[i].end] ?? gaps[i].end;
+      if (from >= run.end) break;
+      if (start < from) visible.push({ text: run.text.slice(start - run.start, from - run.start), start, end: from });
+      start = Math.max(start, to);
+      if (to > run.end) break;
+      i++;
+    }
+    if (start < run.end) visible.push(start === run.start ? run : { text: run.text.slice(start - run.start), start, end: run.end });
+  }
+  return visible;
 }
 
 export function sourceBoundary(runs: Run[], index: number, preferNext: boolean) {

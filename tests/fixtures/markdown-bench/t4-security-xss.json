@@ -10,6 +10,7 @@
     { "id": "quote", "markdown": "> Check the bearing before departure." },
     {"id": "heading", "markdown": "## Station log"},
     {"id": "strikethrough", "markdown": "Replace ~~draft~~ notes."},
+    {"id": "note-anchors", "markdown": "<h2 id=\"section-1\" class=\"station\">Section</h2><a id=\"ref1\" href=\"#section-1\">jump</a>"},
     {"id": "safe-image", "markdown": "![Ridge map](https://example.org/map.png)"}
   ],
   "vectors": [
@@ -44,6 +45,10 @@
     {"id": "math-empty-style", "category": "foreign-content", "markdown": "<math><mtext><style></style></mtext></math>"},
     {"id": "svg-empty-foreign-object", "category": "foreign-content", "markdown": "<svg><foreignObject></foreignObject></svg>"},
     {"id": "noscript-text", "category": "forbidden-tag", "markdown": "<noscript>Offline</noscript>"},
+    {"id": "shell-names", "category": "reserved-name", "markdown": "<div id=\"panel-body\"><span name=\"save-status\">note</span></div>"},
+    {"id": "modal-focus", "category": "interactive", "markdown": "<dialog open class=\"panel\">note</dialog><label for=\"editor\">title</label>"},
+    {"id": "popover-target", "category": "attribute", "markdown": "<span popover popovertarget=\"menu\" popovertargetaction=\"toggle\" tabindex=\"0\">note</span>"},
+    {"id": "editor-range", "category": "attribute", "markdown": "<div class=\"markdown-leaf station code-copy\" data-start=\"1\" data-end=\"4\">note</div>"},
     {"id": "reserved-body-id", "category": "reserved-name", "markdown": "<span id=\"body\">Sample</span>"},
     {"id": "reserved-name", "category": "reserved-name", "markdown": "<span name=\"document\">Sample</span>"},
     {"id": "css-fixed-empty", "category": "style-policy", "markdown": "<div style=\"position:fixed\"></div>"},

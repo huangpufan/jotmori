@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { marked } from 'marked';
+import { Lexer, marked } from 'marked';
 import markedPackage from 'marked/package.json';
+import { inlineRuns, sourceBoundary } from '../src/editor/offsets';
 import { MarkdownEditor } from '../src/markdown';
 import { sanitizedHTML } from '../src/editor/html';
 import { safeMarkedLexer } from '../src/editor/safe-marked';
@@ -12,17 +13,18 @@ import { corpus } from './markdown-spec-corpus';
 import { semanticHTML } from './markdown-spec-dom';
 
 const forbiddenTags = new Set(('style textarea form iframe object embed base meta applet script title xmp ' +
-  'noembed noframes plaintext button select option optgroup fieldset legend datalist output noscript foreignobject').split(' '));
+  'noembed noframes plaintext button select option optgroup fieldset legend datalist output noscript foreignobject dialog label').split(' '));
 const reservedNames = new Set(('location document window body cookie domain createelement getelementbyid innerhtml ' +
-  'eval top parent self frames localstorage sessionstorage constructor __proto__ attributes children forms submit action').split(' '));
+  'eval top parent self frames localstorage sessionstorage constructor __proto__ attributes children forms submit action panel-body save-status').split(' '));
 function readingBlock(markdown: string) {
   const block = document.createElement('div');
   sanitizedHTML(block, marked.parse(markdown, { async: false }));
   for (const el of block.querySelectorAll('*')) {
     expect(forbiddenTags.has(el.localName.toLowerCase())).toBe(false);
     if (el.localName === 'input') expect(el.matches('input[type="checkbox" i][disabled]')).toBe(true);
+    for (const token of el.classList) expect(token).not.toMatch(/^(?:markdown-|jot-|code-copy|table-cell-content|panel|more-menu|notice|toolbar|statusbar|writing|loading|note-)/);
     for (const { name, value } of el.attributes) {
-      expect(name).not.toMatch(/^(?:on|(?:style|srcdoc|data-edit-start|data-edit-end|data-source)$)/i);
+      expect(name).not.toMatch(/^(?:on|(?:style|srcdoc|data-edit-start|data-edit-end|data-source|popover|popovertarget|popovertargetaction|tabindex|data-start|data-end)$)/i);
       if (name === 'name' || name === 'id') expect(reservedNames.has(value.toLowerCase())).toBe(false);
       if (/^(?:href|xlink:href|src|action|formaction|poster|data|cite|background)$/i.test(name)) {
         expect(value.replace(/[\u0000-\u0020]/g, '')).not.toMatch(/^(?:javascript:|vbscript:|data:(?:text\/html|image\/svg\+xml))/i);
@@ -34,6 +36,7 @@ function readingBlock(markdown: string) {
 
 it.each(security.vectors)('removes unsafe DOM in $id', ({ markdown }) => { readingBlock(markdown); });
 const controls: Record<string, [string, string][]> = {
+  'note-anchors': [['h2#section-1.station', 'Section'], ['a#ref1[href="#section-1"]', 'jump']],
   heading: [['h2', 'Station log']],
   strikethrough: [['del', 'draft']],
   'safe-image': [['img[src="https://example.org/map.png"][alt="Ridge map"]', '']],
@@ -58,8 +61,16 @@ it('retains ordinary identifiers and makes reading links non-draggable', () => {
   expect(block.querySelector('#foo a[name="station"][draggable="false"]')?.textContent).toBe('map');
 });
 
+it('preserves safe classes alongside removed editor classes and reserves panel identifiers', () => {
+  const reserved = ['settings', 'panel-close', 'palette-12-title', 'palette-12-results-3', 'alert', 'fetch', 'Math'];
+  const block = readingBlock(reserved.map(id => '<span id="' + id + '" name="' + id +
+    '" class="station markdown-block table-cell-content jot-test panel-header">note</span>').join(''));
+  expect([...block.querySelectorAll('span')].map(el => [el.id, el.getAttribute('name'), el.className]))
+    .toEqual(reserved.map(() => ['', null, 'station']));
+});
+
 it('keeps the complete T4 population', () => {
-  expect([security.vectors, security.controls, pathological.classes].map(rows => new Set(rows.map(row => row.id)).size)).toEqual([48, 9, 25]);
+  expect([security.vectors, security.controls, pathological.classes].map(rows => new Set(rows.map(row => row.id)).size)).toEqual([52, 10, 25]);
 });
 
 it.each(pathological.classes)('bounds parser and renderer time for $id', spec => {
@@ -152,10 +163,69 @@ it('preserves fenced literals and ordinary balanced inline formatting', () => {
   }
 });
 
+it('keeps delimiter-heavy fences inside quotes and lists in the formatted preview', () => {
+  const body = '*_word '.repeat(200);
+  for (const md of [
+    '> ```md\n> ' + body + '\n> ```',
+    '- a\n  - b\n\n    ~~~\n    ' + body + '\n    ~~~',
+    '- a\n  - b\n\n\t~~~\n\t' + body + '\n\t~~~',
+  ]) {
+    const tokens = safeMarkedLexer(md);
+    expect(tokens).not.toBeNull();
+    expect(marked.parser(tokens!)).toContain('<pre><code');
+  }
+  expect(safeMarkedLexer(Array(150).fill('> *word').join('\n'))).toBeNull();
+  for (const prefix of ['> ```\n> code\n', '- ```\n  code\n', '> ~~~\n> ~~~\n', 'prose\n    ```\n', 'prose\n2. ```\n']) {
+    expect(safeMarkedLexer(prefix + body)).toBeNull();
+  }
+});
+
+it('decodes a destination once and respects escaped ampersands, autolinks and titles', () => {
+  for (const [dest, expected] of [
+    ['p%20&ouml;', 'p%20%C3%B6'], [String.raw`p\&ouml;`, 'p&ouml;'],
+    ['p&amp;ouml;', 'p&ouml;'], ['p&#xE4;', 'p%C3%A4'],
+  ]) {
+    for (const md of ['[note](' + dest + ' "title &ouml;")', '[note]\n\n[note]: ' + dest + ' "title &ouml;"']) {
+      const a = readingBlock(md).querySelector('a')!;
+      expect([a.getAttribute('href'), a.title]).toEqual([expected, 'title ö']);
+    }
+  }
+  expect(readingBlock('<https://example.org/&ouml;>').querySelector('a')?.getAttribute('href')).toBe('https://example.org/&ouml;');
+});
+
+it('keeps the final quoted blank in CommonMark 241 independently editable', () => {
+  const source = '>\r\n> foo\r\n>  \r\n';
+  const { host, input, editor } = open(source);
+  const leaves = [...host.querySelectorAll<HTMLElement>('blockquote .markdown-leaf')];
+  const last = leaves.at(-1)!;
+  expect(leaves.at(-2)?.dataset.source).toBe('foo');
+  last.click();
+  expect(input.value).toBe(' ');
+  input.setRangeText('note', 0, 1, 'end');
+  input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+  expect(editor.text).toBe('>\r\n> foo\r\n> note\r\n');
+});
+
+it('maps trimmed text past hidden link syntax and CRLF, preserving raw tokens and hard breaks', () => {
+  const md = '  [x](word) \r\n\t**word**  \r\n  last  ';
+  const tokens = safeMarkedLexer(md)!;
+  const raw: string[] = [], original: string[] = [];
+  marked.walkTokens(tokens, t => { raw.push(t.raw); });
+  marked.walkTokens(Lexer.lex(md), t => { original.push(t.raw); });
+  expect(raw).toEqual(original);
+  expect(tokens[0].type === 'paragraph' && tokens[0].text).toBe('[x](word)\n**word**  \n  last');
+  const runs = inlineRuns(md, tokens.links);
+  expect(runs.map(run => run.text).join('')).toBe('x\nwordlast');
+  expect(sourceBoundary(runs, 2, true)).toBe(md.lastIndexOf('word'));
+  expect(sourceBoundary(runs, 6, false)).toBe(md.lastIndexOf('word') + 4);
+  expect(sourceBoundary(runs, 6, true)).toBe(md.indexOf('last'));
+  expect(marked.parseInline('*word*')).toBe('<em>word</em>');
+});
+
 it('retires fixed parser exceptions and requires official HTML everywhere else', () => {
   const [major, minor] = markedPackage.version.split('.').map(Number);
   expect(major > 18 || major === 18 && minor >= 4).toBe(true);
-  expect(Object.keys(markedParserDifferenceHTML).length).toBeLessThanOrEqual(33);
+  expect(Object.keys(markedParserDifferenceHTML).length).toBeLessThanOrEqual(10);
   const differences: Record<string, string> = {};
   for (const row of corpus) {
     const tokens = safeMarkedLexer(row.markdown);
@@ -165,3 +235,13 @@ it('retires fixed parser exceptions and requires official HTML everywhere else',
   }
   expect(differences).toEqual(markedParserDifferenceHTML);
 });
+
+it('checks all corpus leaf offsets in jsdom', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} });
+  vi.stubGlobal('CSS', { supports: () => true });
+  document.body.innerHTML = '<section class="writing"><textarea id="editor"></textarea></section>';
+  await import('./markdown-harness');
+  const rows = window.__mdHarness.run(corpus, 'inline offsets');
+  expect(rows).toHaveLength(680);
+  expect(rows.filter(row => row.failures.length || row.unresolved.length)).toEqual([]);
+}, 30000);
