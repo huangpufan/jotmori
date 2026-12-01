@@ -42,7 +42,7 @@ describe('save acknowledgement and snapshots', () => {
   });
   it('ignores late errors for older revisions after latest save succeeds', async () => {
     vi.useFakeTimers(); const pending: ((value: unknown) => void)[] = [];
-    const s = new NoteSession(note, (() => new Promise(resolve => pending.push(resolve))) as Data, () => {});
+    const s = new NoteSession(note, (() => new Promise<unknown>(resolve => pending.push(resolve))) as Data, () => {});
     s.edit('a', state('a').selection); s.edit('ab', state('ab').selection);
     pending[1]({ revision: 2, committed: true }); await vi.advanceTimersByTimeAsync(0);
     pending[0]({ revision: 2, committed: false }); await vi.advanceTimersByTimeAsync(0);

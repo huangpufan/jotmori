@@ -100,7 +100,7 @@ async function mount(handler?: (req: Request) => unknown) {
     info: async () => ({ pinned: false, shortcut: sampleShortcut, data_path: sampleShortcut,
       sqlite_version: sampleShortcut, shortcut_error: null, autostart_error: null }),
     listen: async (name, listener) => { listeners.set(name, listener); return () => {}; },
-    pin: async value => value, shortcut: async value => value, autostart: async () => {},
+    pin: async value => value, shortcut: async value => value, autostart: async value => value,
     cancelHistorySearch: vi.fn(async () => {}), recallTraceMark: vi.fn(async () => {}),
     hotBackup: vi.fn(), exportAllZip: vi.fn(), exportNoteMarkdown: vi.fn(),
   } satisfies Bridge;

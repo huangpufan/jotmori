@@ -150,7 +150,7 @@ function route(seed: number) {
 
 const seedList = process.env.JOTMORI_USE_SEEDS ?? '1709,4211,8077';
 if (!/^\d+(,\d+)*$/.test(seedList)) throw Error('Expected comma-separated integer seeds');
-const seeds = [...new Set(seedList.split(',').map(Number))];
+const seeds: number[] = [...new Set(seedList.split(',').map(Number))];
 if (seeds.some(seed => !Number.isSafeInteger(seed) || seed > 0xffffffff)) throw Error('Expected 32-bit unsigned seeds');
 for(const doc of documents) for(const seed of seeds) {
   test(`continuous use / ${doc.name} / seed ${seed}`,async({page},info)=>{

@@ -143,7 +143,7 @@ class Machine {
     if (!slot) return;
     const { req, expected, ack } = slot;
     this.awaitingReply.add(req);
-    assert.ok(expected, 'an unverified request reached the disk');
+    if (!expected) throw new Error('an unverified request reached the disk');
     const disk = this.disk.get(req.id) ?? fresh(req.id);
     const committed = !fail && req.revision >= disk.revision;
     const expectedCommit = !fail && this.oracle.commit(req.id, expected);

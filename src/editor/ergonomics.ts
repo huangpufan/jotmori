@@ -387,7 +387,7 @@ export function editingHandlers(editor: EditingActions, tree: RenderTree, bridge
   function tableKey(e: KeyboardEvent, cell: HTMLTableCellElement) {
     const row = cell.parentElement as HTMLTableRowElement, table = row.closest('table')!;
     const selection = editor.getSelection();
-    if (e.shiftKey && e.key === 'Enter') {
+    if (e.altKey && e.key === 'Enter') {
       const padding = tree.cellPadding(input.parentElement!) ?? { before: '', after: '' };
       const at = selection.start + padding.before.length + 4;
       const cmd = splice(editor.text, selection.start, selection.end, padding.before + '<br>' + padding.after,
@@ -433,6 +433,18 @@ export function editingHandlers(editor: EditingActions, tree: RenderTree, bridge
   function fieldKey(e: KeyboardEvent) {
     if (e.isComposing || editor.composing || input.readOnly || input.disabled) return;
     let command: EditorCommand | null = null;
+    if (editor.mode === 'local' && input.parentElement?.classList.contains('table-cell-content')) {
+      const cell = input.closest<HTMLTableCellElement>('td,th');
+      const tableTab = !e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'Tab';
+      const tableNextRow = !e.altKey && !e.shiftKey && (e.ctrlKey || e.metaKey) && e.key === 'Enter';
+      const tableBreak = e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key === 'Enter';
+      if (cell && (tableTab || tableNextRow || tableBreak)) {
+        if (tableTab && e.shiftKey && cell.cellIndex === 0 && (cell.parentElement as HTMLTableRowElement).rowIndex === 0) return;
+        e.preventDefault();
+        tableKey(e, cell);
+        return;
+      }
+    }
     const action = lineShortcut(e);
     if (action !== undefined) {
       command = lineCommand(editor.text, editor.getSelection(), action);
@@ -444,14 +456,7 @@ export function editingHandlers(editor: EditingActions, tree: RenderTree, bridge
     }
     if (!e.altKey && !e.ctrlKey && !e.metaKey) {
       if (editor.mode === 'local' && (e.key === 'Tab' || e.key === 'Enter')) {
-        const cell = input.closest<HTMLTableCellElement>('td,th');
         const code = input.closest<HTMLElement>('pre > code');
-        if (cell && input.parentElement?.classList.contains('table-cell-content')) {
-          if (e.key === 'Tab' && e.shiftKey && cell.cellIndex === 0 && (cell.parentElement as HTMLTableRowElement).rowIndex === 0) return;
-          e.preventDefault();
-          tableKey(e, cell);
-          return;
-        }
         if (code && (e.key === 'Tab' || !e.shiftKey)) {
           e.preventDefault();
           const continuation = tree.fences.get(code)?.continuation ?? editor.prefix.slice(lineStart(editor.prefix, editor.prefix.length));

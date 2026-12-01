@@ -96,11 +96,11 @@ it.each(['| A | B |\r\n| --- | --- |', 'A | B\r\n--- | ---'])('navigates from he
   expect(input.value).toBe('A');
   key(input, 'Tab');
   expect(events).toEqual([]);
-  key(input, 'Enter');
+  key(input, 'Enter', { ctrlKey: true });
   expect(editor.currentMode).toBe('local');
   expect(input.closest('td')?.cellIndex).toBe(1);
   expect(events).toEqual(['beforeinput','input']);
-  key(input, 'Enter', {shiftKey:true});
+  key(input, 'Enter', { altKey: true });
   key(input, 'Escape');
   expect(preview.querySelectorAll('td')[1].innerHTML).toContain('<br>');
   expect(preview.querySelectorAll('td')[0].querySelector('br')).toBeNull();
@@ -110,7 +110,7 @@ it('materializes the separators and a break in a missing cell in one input', () 
   const original = 'A | B | C\n--- | --- | ---\n| 1 |';
   const { input, editor, preview, key, events } = mount(original);
   preview.querySelectorAll<HTMLElement>('td .markdown-leaf')[2].click();
-  key(input, 'Enter', {shiftKey:true});
+  key(input, 'Enter', { altKey: true });
   expect(editor.text).toBe(original.slice(0,-1) + '| | <br> |');
   expect(events).toEqual(['beforeinput','input']);
 });
