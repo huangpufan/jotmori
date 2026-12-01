@@ -8,8 +8,7 @@
 
 ## 下载
 
-- Release-Ready Candidate：`v0.2.0`（`artifacts/jotmori_0.2.0_x64-setup.exe`，`2,043,821` 字节 / 2.04 MB，SHA-256 `87372402c8394eb7b0d0d9b2456ebd5b3d873b5c4a9ec501911413da7c5d1029`）。
-- 历史稳定版：[下载 v0.1.3 Windows 11 x64 安装包](https://github.com/huangpufan/jotmori/releases/download/v0.1.3/jotmori_0.1.3_x64-setup.exe)。安装包尚未签名，Windows 可能提示发布者未知；若系统未安装 WebView2，安装时需要联网下载。
+- [下载 Windows 11 x64 安装包](https://github.com/huangpufan/jotmori/releases/download/v0.2.0/jotmori_0.2.0_x64-setup.exe)（v0.2.0，`2,043,821` 字节 / 2.04 MB，SHA-256 `87372402c8394eb7b0d0d9b2456ebd5b3d873b5c4a9ec501911413da7c5d1029`）。安装包尚未签名，Windows 可能提示发布者未知；若系统未安装 WebView2，安装时需要联网下载。
 
 ## 核心能力（v0.2.0）
 

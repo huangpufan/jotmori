@@ -1,4 +1,4 @@
-# Jotmori v0.2.0 (Release-Ready Candidate)
+# Jotmori v0.2.0
 
 Jotmori · 随手记是一款安静、离线的 Windows 11 x64 原生便签（支持简体中文与英文）。`v0.2.0` 在保持 2.04 MB 安装包与低于基线的内存、呼出延迟前提下，完成底层 P0 清零、SQLite 3.54.1 WAL 读写分离、活体 Markdown 写作体验、精确检索与「找回删掉的句子」、版本 Diff 与热备换机闭环。
 
