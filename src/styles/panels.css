@@ -1,0 +1,96 @@
+.search-filters, .history-tabs, .zoom-controls, .history-hit-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.search-filters { gap: 6px; margin-top: 6px; }
+.history-tabs { gap: 6px; margin-bottom: 6px; }
+.zoom-controls, .history-hit-actions { gap: 8px; }
+
+.filter-chip, .history-tabs button {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 3px 10px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+}
+.filter-chip[aria-pressed="true"], .history-tabs button[aria-pressed="true"],
+.tag-pill[aria-pressed="true"], .starred-filter[aria-pressed="true"] {
+  background: var(--tint);
+  color: var(--blue);
+  border-color: color-mix(in srgb, var(--blue) 35%, var(--line));
+}
+
+.history-hit {
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.history-hit + .history-hit { margin-top: 6px; }
+.history-hit-snippet { margin: 0; }
+
+.tag-strip {
+  display: flex;
+  flex: none;
+  max-width: 100%;
+  gap: 4px;
+  padding-block: 5px;
+  overflow-x: auto;
+}
+
+.tag-strip > * { flex: none; }
+.tag-pill { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+
+.preview mark, .history-hit-snippet mark {
+  background: var(--tint);
+  color: var(--ink);
+  border-radius: 2px;
+  font-weight: 600;
+}
+
+.history-hit-badge {
+  justify-self: start;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--hover);
+  overflow-wrap: anywhere;
+}
+
+
+dialog.panel .note-row button {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  width: 100%;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+dialog.panel .note-row button small { margin: 0; }
+dialog.panel .note-row button kbd {
+  margin-inline-start: auto;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font: 11px/1.5 Consolas, monospace;
+  color: var(--muted);
+}
+dialog.panel .note-row[aria-selected="true"] { background: var(--tint); }
+
+.danger, .more-menu .danger .menu-label, .more-menu .danger svg {
+  color: var(--danger);
+}
+.primary.danger, .primary.danger:not(:disabled):hover {
+  background: var(--danger);
+  color: var(--surface);
+}

@@ -1,7 +1,7 @@
 import { button, PaletteDialog } from './palette';
 
 type Locale = 'zh' | 'en';
-interface CommandText {
+export interface CommandText {
   zh: string;
   en: string;
   aliases: string;
@@ -36,12 +36,12 @@ const catalog = {
 export type CommandId = keyof typeof catalog;
 type CommandHandler = () => void | Promise<void>;
 export type CommandHandlers = Partial<Record<CommandId, CommandHandler>>;
-export interface PaletteCommand { id: CommandId; label: string; subtitle: string; shortcut?: string }
+export interface PaletteCommand<Id extends string = CommandId> { id: Id; label: string; subtitle: string; shortcut?: string }
 
 const normalize = (text: string) => text.normalize('NFKC').toLowerCase().replace(/\s*\+\s*/g, '+').trim();
 
-export class CommandRegistry {
-  private handlers = new Map<CommandId, CommandHandler>();
+export class CommandRegistry<Extra extends string = never> {
+  private commands = new Map<CommandId | Extra, { text: CommandText; run: CommandHandler }>();
 
   constructor(handlers: CommandHandlers = {}) {
     for (const id of Object.keys(catalog) as CommandId[]) {
@@ -50,13 +50,22 @@ export class CommandRegistry {
     }
   }
 
-  register(id: CommandId, run: CommandHandler) { this.handlers.set(id, run); }
+  register(id: CommandId, run: CommandHandler): () => void;
+  register(id: CommandId | Extra, text: CommandText, run: CommandHandler): () => void;
+  register(id: CommandId | Extra, textOrRun: CommandText | CommandHandler, run?: CommandHandler) {
+    const entry = typeof textOrRun === 'function'
+      ? { text: catalog[id as CommandId], run: textOrRun }
+      : { text: textOrRun, run: run! };
+    this.commands.set(id, entry);
+    return () => {
+      if (this.commands.get(id) === entry) this.commands.delete(id);
+    };
+  }
 
-  search(query = '', locale: Locale = 'zh'): PaletteCommand[] {
+  search(query = '', locale: Locale = 'zh'): PaletteCommand<CommandId | Extra>[] {
     const terms = normalize(query).split(/\s+/);
-    const commands: PaletteCommand[] = [];
-    for (const [id] of this.handlers) {
-      const entry: CommandText = catalog[id];
+    const commands: PaletteCommand<CommandId | Extra>[] = [];
+    for (const [id, { text: entry }] of this.commands) {
       const label = entry[locale];
       const subtitle = entry[locale === 'zh' ? 'en' : 'zh'];
       const words = normalize([label, subtitle, entry.shortcut ?? '', entry.aliases, id].join(' '));
@@ -65,14 +74,14 @@ export class CommandRegistry {
     return commands;
   }
 
-  async execute(id: CommandId) {
-    const run = this.handlers.get(id);
+  async execute(id: CommandId | Extra) {
+    const run = this.commands.get(id)?.run;
     if (!run) throw new Error('Command unavailable: ' + id);
     await run();
   }
 }
 
-export class CommandPalette {
+export class CommandPalette<Extra extends string = never> {
   private view: PaletteDialog;
   private locale: Locale;
   private listeners = new AbortController();
@@ -85,7 +94,7 @@ export class CommandPalette {
     if (!event.repeat) this.open();
   };
 
-  constructor(root: HTMLElement, private registry: CommandRegistry, locale: Locale = 'zh',
+  constructor(root: HTMLElement, private registry: CommandRegistry<Extra>, locale: Locale = 'zh',
     private onError?: (error: unknown) => void) {
     this.locale = locale;
     this.view = new PaletteDialog(root, locale === 'zh' ? '命令面板' : 'Command palette', () => this.render(), () => {});
@@ -106,6 +115,8 @@ export class CommandPalette {
     this.view.open('');
     this.render();
   }
+
+  isOpen() { return this.view.dialog.open; }
 
   close() { this.view.close(); }
 

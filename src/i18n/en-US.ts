@@ -1,6 +1,7 @@
 import type { zhCN } from './zh-CN';
 
 export const enUS = {
+  // Window and editor
   switchNote: 'Switch note',
   newNote: 'New note',
   pin: 'Keep on top',
@@ -35,6 +36,7 @@ export const enUS = {
   zoomReset: 'Reset',
   zoomLabel: 'Font size {size} px',
 
+  // Menu and commands
   undo: 'Undo',
   redo: 'Redo',
   find: 'Find',
@@ -52,6 +54,7 @@ export const enUS = {
   deleteNote: 'Delete this note',
   quit: 'Quit Jotmori',
 
+  // Note list and search
   myNotes: 'My notes',
   searchPlaceholder: 'Search notes',
   searchNotesCaption: 'Most recently edited first',
@@ -76,6 +79,7 @@ export const enUS = {
   restoreAsNew: 'Restore as new note',
   restoredAsNew: 'Restored as a new note',
 
+  // Find and replace
   findPlaceholder: 'Find in note',
   replacePlaceholder: 'Replace with',
   matchCounter: '{current} of {total}',
@@ -87,6 +91,7 @@ export const enUS = {
   caseSensitive: 'Match case',
   closeFind: 'Close',
 
+  // Version history
   historyTitle: 'Version history',
   historyCaption: 'The latest 200 versions of this note are kept. Restoring saves the current text first.',
   diffView: 'View changes',
@@ -113,6 +118,7 @@ export const enUS = {
   'reason.restore_as_new': 'Restored as a new note',
   'reason.unknown': 'Saved version',
 
+  // Trash
   purgeNote: 'Permanently delete note',
   emptyTrash: 'Empty Trash',
   emptyTrashConfirmTitle: 'Permanently empty Trash?',
@@ -120,6 +126,7 @@ export const enUS = {
   purgeConfirmBody: 'This permanently deletes the note and its versions. External backups created earlier still retain their copies.',
   cancel: 'Cancel',
 
+  // Preferences
   appearance: 'Appearance',
   themeSystem: 'System',
   themeLight: 'Light',
@@ -159,6 +166,7 @@ export const enUS = {
   tipsBody: 'Closing the window hides it in the tray. Right-click the tray icon to open Jotmori, keep it on top or quit.',
   tipsShortcuts: 'Ctrl+Z to undo · Ctrl+Y or Ctrl+Shift+Z to redo · Ctrl+N for a new note · Ctrl+P to find a note',
 
+  // Operation feedback
   bootFailed: 'Could not open notes',
   retryOpening: 'Retry opening the note first.',
   hideFailed: 'Could not hide the window: {error}. Your current text is still here. Please retry.',
@@ -186,6 +194,7 @@ export const enUS = {
   integrityFailed: 'Database integrity check found issues',
   vacuumSuccess: 'Database compacted.',
   vacuumFailed: 'Could not compact database: {error}',
+  // Markdown reading view
   externalLinkTooltip: 'Ctrl+Click to open link',
   markdownBody: 'Markdown text. Click a paragraph to edit.',
   copyCode: 'Copy code',

@@ -1,0 +1,19 @@
+.shortcut-field button { white-space: normal; flex: 0 0 auto; max-width: 100%; overflow-wrap: anywhere; }
+#capture-shortcut-record { flex-shrink: 1; min-width: 0; }
+#shortcut-record { max-width: 45%; }
+.settings-content fieldset { min-width: 0; }
+.maintenance-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+
+.shortcut-recorder {
+  min-width: 0;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--paper);
+}
+
+.shortcut-recorder.recording {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+  background: var(--tint);
+}

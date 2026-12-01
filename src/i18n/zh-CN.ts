@@ -1,4 +1,5 @@
 export const zhCN = {
+  // Window and editor
   switchNote: '切换便签',
   newNote: '新建便签',
   pin: '置顶',
@@ -33,6 +34,7 @@ export const zhCN = {
   zoomReset: '重置',
   zoomLabel: '字号 {size} px',
 
+  // Menu and commands
   undo: '撤销',
   redo: '重做',
   find: '查找',
@@ -50,6 +52,7 @@ export const zhCN = {
   deleteNote: '删除这篇便签',
   quit: '退出 Jotmori',
 
+  // Note list and search
   myNotes: '我的便签',
   searchPlaceholder: '搜索便签内容',
   searchNotesCaption: '按最近编辑排序',
@@ -74,6 +77,7 @@ export const zhCN = {
   restoreAsNew: '恢复为新便签',
   restoredAsNew: '已恢复为新便签',
 
+  // Find and replace
   findPlaceholder: '便签内查找',
   replacePlaceholder: '替换为',
   matchCounter: '第 {current} 处，共 {total} 处',
@@ -85,6 +89,7 @@ export const zhCN = {
   caseSensitive: '区分大小写',
   closeFind: '关闭',
 
+  // Version history
   historyTitle: '版本历史',
   historyCaption: '保留这篇便签最近 200 个版本。恢复前会保存当前正文。',
   diffView: '查看差异',
@@ -111,6 +116,7 @@ export const zhCN = {
   'reason.restore_as_new': '恢复为新便签',
   'reason.unknown': '保存版本',
 
+  // Trash
   purgeNote: '永久删除便签',
   emptyTrash: '清空回收站',
   emptyTrashConfirmTitle: '永久清空回收站？',
@@ -118,6 +124,7 @@ export const zhCN = {
   purgeConfirmBody: '这篇便签及其版本将被永久删除。此前创建的外部备份仍保留其中的副本。',
   cancel: '取消',
 
+  // Preferences
   appearance: '外观',
   themeSystem: '跟随系统',
   themeLight: '浅色',
@@ -157,6 +164,7 @@ export const zhCN = {
   tipsBody: '关闭窗口会隐藏到托盘。右键托盘图标可打开、置顶或退出。',
   tipsShortcuts: 'Ctrl+Z 撤销 · Ctrl+Y 或 Ctrl+Shift+Z 重做 · Ctrl+N 新建 · Ctrl+P 查找便签',
 
+  // Operation feedback
   bootFailed: '暂时无法打开便签',
   retryOpening: '便签尚未打开，请重新打开。',
   hideFailed: '无法隐藏：{error}。当前文字仍保留，请重试。',
@@ -184,6 +192,7 @@ export const zhCN = {
   integrityFailed: '数据库完整性检查发现异常',
   vacuumSuccess: '数据库压缩完成。',
   vacuumFailed: '数据库压缩失败：{error}',
+  // Markdown reading view
   externalLinkTooltip: 'Ctrl+Click 打开链接',
   markdownBody: 'Markdown 正文，点击段落编辑',
   copyCode: '复制代码',

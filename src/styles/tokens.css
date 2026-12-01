@@ -1,0 +1,11 @@
+:root {
+  font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  color: #242931; background: #f7f8fa; font-synthesis: none; text-rendering: optimizeLegibility;
+  --paper: #f7f8fa; --surface: #fff; --ink: #242931; --muted: #69717e; --line: #e3e6ec;
+  --blue: #426ee8; --tint: #edf2ff; --select: #7f9fff; --on-select: #172033; --hover: #eaeef4; --danger: #b24445; --shadow: 0 12px 40px #17243c20;
+  color-scheme: light;
+}
+:root[data-theme="dark"] { --paper: #202329; --surface: #282c34; --ink: #e6e9ef; --muted: #a2aab7; --line: #383e49; --blue: #91afff; --tint: #303e5b; --select: #46629e; --on-select: #fff; --hover: #333944; --danger: #f49c9b; --shadow: 0 12px 40px #0005; color-scheme: dark; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --paper: #202329; --surface: #282c34; --ink: #e6e9ef; --muted: #a2aab7; --line: #383e49; --blue: #91afff; --tint: #303e5b; --select: #46629e; --on-select: #fff; --hover: #333944; --danger: #f49c9b; --shadow: 0 12px 40px #0005; color-scheme: dark; }
+}

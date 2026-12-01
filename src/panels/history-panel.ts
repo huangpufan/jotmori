@@ -1,3 +1,8 @@
+import type { MessageKey } from '../i18n';
+import type { Selection } from '../history';
+import { checkpointOrSaveSelection, type NoteActions } from '../shell/note-actions';
+import { $, plainTitle } from '../ui/dom';
+import type { ModalHost } from '../ui/modal-host';
 import { computeLineDiff } from '../diff';
 import type { Note, Request, Version } from '../types';
 
@@ -22,19 +27,40 @@ function button(text: string, action: () => void): HTMLButtonElement {
   return el;
 }
 
+// Both history views request full text on selection. Closing the panel or
+// selecting a different row retires the previous read, including its errors.
+class VersionPreview {
+  private request = 0;
+
+  cancel() { this.request++; }
+
+  async load(data: HistoryPanelOptions['data'], id: string, version_id: number,
+    show: (version: Version) => void, fail: (error: unknown) => void) {
+    const request = ++this.request;
+    try {
+      const version = await data<Version>({ type: 'get_version', id, version_id });
+      if (request === this.request) show(version);
+    } catch (error) {
+      if (request === this.request) fail(error);
+    }
+  }
+}
+
 /** The host checkpoints the editor before open() and calls close() when dismissing the panel. */
 export class HistoryPanelController {
   private generation = 0;
-  private selection = 0;
+  private preview = new VersionPreview();
 
   constructor(private readonly root: HTMLElement, private readonly options: HistoryPanelOptions) {}
 
   close() {
     this.generation++;
+    this.preview.cancel();
     this.root.replaceChildren();
   }
 
   async open({ id, content, revision }: Baseline): Promise<void> {
+    this.preview.cancel();
     const generation = ++this.generation;
     const active = () => generation === this.generation;
     const list = document.createElement('div');
@@ -122,21 +148,15 @@ export class HistoryPanelController {
 
     const select = async (versionId: number, row: HTMLButtonElement) => {
       if (!active() || busy) return;
-      const selection = ++this.selection;
-      const current = () => active() && this.selection === selection;
       selected = undefined;
       view.replaceChildren();
       controls();
       for (const el of list.querySelectorAll('button')) el.setAttribute('aria-pressed', String(el === row));
       status.textContent = '正在读取版本原文…';
-      try {
-        const version = await this.options.data<Version>({ type: 'get_version', id, version_id: versionId });
-        if (!current()) return;
+      await this.preview.load(request => this.options.data(request), id, versionId, version => {
         selected = version;
         render();
-      } catch (error) {
-        if (current()) status.textContent = String(error);
-      }
+      }, error => { status.textContent = String(error); });
     };
 
     controls();
@@ -154,5 +174,170 @@ export class HistoryPanelController {
     } catch (error) {
       if (active()) status.textContent = String(error);
     }
+  }
+}
+
+const reasonKey = (reason: string): MessageKey => {
+  const known: Record<string, MessageKey> = {
+    create: 'reason.create',
+    idle: 'reason.idle',
+    interval: 'reason.interval',
+    switch: 'reason.switch',
+    hide: 'reason.hide',
+    quit: 'reason.quit',
+    history: 'reason.history',
+    before_restore: 'reason.before_restore',
+    restore: 'reason.restore',
+    delete: 'reason.delete',
+    import: 'reason.import',
+    restore_as_new: 'reason.restore_as_new',
+  };
+  return known[reason] ?? 'reason.unknown';
+};
+
+export class HistoryPanel {
+  private preview = new VersionPreview();
+  selectedVersion?: Version;
+  private historyBaseline?: { content: string; revision: number };
+  private historyDiffMode = false;
+
+  constructor(private actions: NoteActions, private host: ModalHost,
+    private updateEditor: (content: string, selection: Selection) => void) {}
+
+  async openHistory() {
+    const t = this.actions.i18n.t;
+    await this.actions.perform(async () => {
+      await this.actions.current!.checkpoint('history');
+      const versions = await this.actions.bridge.data<Version[]>({ type: 'list_versions', id: this.actions.current!.note.id });
+      this.host.openPanel(
+        'history',
+        t('historyTitle'),
+        `<p class="panel-caption">${t('historyCaption')}</p>
+        <div id="version-list" class="version-list" aria-label="${t('historicalVersions')}"></div>
+        <div class="history-preview-bar"><label class="preview-label" for="version-preview">${t('versionPreview')}</label><div class="history-tabs"><button id="history-raw-tab" class="filter-chip" type="button" aria-pressed="true">${t('rawView')}</button><button id="history-diff-tab" class="filter-chip" type="button" aria-pressed="false">${t('diffView')}</button></div></div>
+        <textarea id="version-preview" class="version-preview" readonly aria-label="${t('versionPreview')}" placeholder="${t('selectVersion')}"></textarea>
+        <div id="version-diff" class="diff-view" hidden></div>
+        <div class="panel-actions"><span id="version-date"></span><div class="history-action-group"><button id="copy-version" class="secondary" type="button" disabled>${t('copyVersion')}</button><button id="restore-version-new" class="secondary" type="button" disabled><span id="restore-as-new">${t('restoreAsNew')}</span></button><button id="restore-version" class="primary" type="button" disabled><span id="restore">${t('restoreVersion')}</span></button></div></div>`,
+      );
+      this.selectedVersion = undefined;
+      this.historyBaseline = { content: this.actions.current!.note.content, revision: this.actions.current!.note.revision };
+      this.historyDiffMode = false;
+      this.host.onPanelClose(() => {
+        this.preview.cancel();
+        this.selectedVersion = undefined;
+        this.historyBaseline = undefined;
+      });
+      const list = $('#version-list');
+      for (const ver of versions) {
+        const row = document.createElement('button');
+        row.className = 'version-row';
+        row.setAttribute('aria-pressed', 'false');
+        const heading = document.createElement('strong');
+        heading.textContent = this.actions.i18n.formatDate(ver.created_at);
+        const caption = document.createElement('span');
+        caption.textContent = `${t(reasonKey(ver.reason))} · ${plainTitle(ver.content, t('untitled'))}`;
+        row.append(heading, caption);
+        row.onclick = () => void this.previewVersion(ver.id, row);
+        list.append(row);
+      }
+      $('#history-raw-tab').onclick = () => { this.historyDiffMode = false; this.renderSelectedVersion(); };
+      $('#history-diff-tab').onclick = () => { this.historyDiffMode = true; this.renderSelectedVersion(); };
+      $('#copy-version').onclick = () => {
+        if (!this.selectedVersion) return;
+        void navigator.clipboard.writeText(this.selectedVersion.content)
+          .then(() => this.actions.notice(t('copiedVersion')))
+          .catch(e => this.actions.notice(String(e)));
+      };
+      $('#restore-version-new').onclick = () => {
+        if (!this.selectedVersion) return;
+        void this.restoreVersionAsNew(this.selectedVersion.note_id, this.selectedVersion.id);
+      };
+      $('#restore-version').onclick = () => void this.restoreVersion();
+      if (!versions.length) list.textContent = t('noVersions');
+    });
+  }
+
+  private renderSelectedVersion() {
+    const rawTab = document.querySelector<HTMLButtonElement>('#history-raw-tab');
+    const diffTab = document.querySelector<HTMLButtonElement>('#history-diff-tab');
+    const preview = document.querySelector<HTMLTextAreaElement>('#version-preview');
+    const diffEl = document.querySelector<HTMLElement>('#version-diff');
+    if (!rawTab || !diffTab || !preview || !diffEl) return;
+    rawTab.setAttribute('aria-pressed', String(!this.historyDiffMode));
+    diffTab.setAttribute('aria-pressed', String(this.historyDiffMode));
+    if (!this.selectedVersion) return;
+    preview.value = this.selectedVersion.content;
+    preview.hidden = this.historyDiffMode;
+    diffEl.hidden = !this.historyDiffMode;
+    if (this.historyDiffMode && this.historyBaseline) {
+      const diff = computeLineDiff(this.selectedVersion.content, this.historyBaseline.content);
+      diffEl.replaceChildren();
+      if (diff.truncated) {
+        const note = document.createElement('p');
+        note.className = 'diff-fallback-note';
+        note.textContent = this.actions.i18n.t('diffTruncatedFallback');
+        diffEl.append(note);
+      }
+      for (const line of diff.lines) {
+        const row = document.createElement('div');
+        row.className = `diff-line ${line.kind}`;
+        const mark = document.createElement('span');
+        mark.className = 'diff-sign';
+        mark.textContent = line.kind === 'insert' ? '+' : line.kind === 'delete' ? '-' : ' ';
+        const code = document.createElement('span');
+        code.className = 'diff-text';
+        code.textContent = line.text;
+        row.append(mark, code);
+        diffEl.append(row);
+      }
+    }
+  }
+
+  private async previewVersion(version_id: number, row: HTMLElement) {
+    const buttons = document.querySelectorAll<HTMLButtonElement>('#restore-version, #restore-version-new, #copy-version');
+    for (const button of buttons) button.disabled = true;
+    this.selectedVersion = undefined;
+    await this.preview.load(this.actions.bridge.data, this.actions.current!.note.id, version_id, version => {
+      this.selectedVersion = version;
+      for (const el of document.querySelectorAll('.version-row')) el.setAttribute('aria-pressed', String(el === row));
+      $('#version-date').textContent = this.actions.i18n.formatDate(version.created_at);
+      this.renderSelectedVersion();
+      for (const button of buttons) button.disabled = false;
+    }, error => this.actions.notice(String(error)));
+  }
+
+  async restoreVersion() {
+    if (!this.selectedVersion) return;
+    const ver = this.selectedVersion;
+    await this.actions.perform(async () => {
+      const session = this.actions.current!;
+      const expectedId = session.note.id;
+      if (ver.note_id !== expectedId) return;
+      await session.flush();
+      const note = await this.actions.bridge.data<Note>({
+        type: 'restore_version',
+        id: expectedId,
+        version_id: ver.id,
+        expected_revision: session.note.revision,
+      });
+      if (this.actions.current?.note.id !== expectedId) {
+        this.actions.sessions.get(expectedId)?.acceptRestored(note);
+        return;
+      }
+      this.actions.current.acceptRestored(note);
+      this.updateEditor(note.content, this.actions.current.selection);
+      this.host.closePanel();
+      this.actions.notice(this.actions.i18n.t('versionRestored'));
+    });
+  }
+
+  async restoreVersionAsNew(noteId: string, versionId: number) {
+    await this.actions.perform(async () => {
+      await checkpointOrSaveSelection(this.actions.current!, 'switch');
+      const note = await this.actions.bridge.data<Note>({ type: 'restore_version_as_new_note', id: noteId, version_id: versionId });
+      this.host.closePanel();
+      this.actions.activate(note);
+      this.actions.notice(this.actions.i18n.t('restoredAsNew'));
+    });
   }
 }

@@ -1,0 +1,60 @@
+import type { CommandPalette } from '../search/commands';
+import { $, isBackdropClick } from './dom';
+
+export class ModalHost {
+  readonly panel = $<HTMLDialogElement>('#panel');
+  readonly menu = $<HTMLDialogElement>('#menu');
+  mode = '';
+  private panelCleanups: (() => void)[] = [];
+
+  constructor(private commands: CommandPalette, focus: () => void, signal: AbortSignal) {
+    $('#panel-close').onclick = () => this.closePanel();
+    for (const dialog of [this.menu, this.panel]) {
+      dialog.addEventListener('click', event => {
+        if (!isBackdropClick(event, dialog)) return;
+        if (dialog === this.panel) this.closePanel();
+        else dialog.close();
+      }, { signal });
+      dialog.addEventListener('cancel', event => {
+        if (dialog === this.panel) { event.preventDefault(); this.closePanel(); }
+      }, { signal });
+      dialog.addEventListener('close', () => {
+        if (dialog === this.panel && !dialog.open && this.mode) this.closePanel();
+        if (!this.isOpen()) focus();
+      }, { signal });
+    }
+  }
+
+  isOpen() { return this.menu.open || this.panel.open || this.commands.isOpen(); }
+
+  onPanelClose(cleanup: () => void) { this.panelCleanups.push(cleanup); }
+
+  private cleanupPanel() {
+    for (const fn of this.panelCleanups) {
+      try { fn(); } catch { /* ignore */ }
+    }
+    this.panelCleanups = [];
+  }
+
+  openPanel(mode: string, heading: string, html: string) {
+    this.cleanupPanel();
+    this.menu.close();
+    $('#panel-notice').hidden = true;
+    this.mode = mode;
+    $('#panel-title').textContent = heading;
+    $('#panel-body').innerHTML = html;
+    if (!this.panel.open) this.panel.showModal();
+  }
+
+  closePanel() {
+    this.cleanupPanel();
+    if (this.panel.open) this.panel.close();
+    this.mode = '';
+  }
+
+  closeAll() {
+    this.commands.close();
+    this.menu.close();
+    this.closePanel();
+  }
+}

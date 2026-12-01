@@ -1,14 +1,5 @@
-:root {
-  font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
-  color: #242931; background: #f7f8fa; font-synthesis: none; text-rendering: optimizeLegibility;
-  --paper: #f7f8fa; --surface: #fff; --ink: #242931; --muted: #69717e; --line: #e3e6ec;
-  --blue: #426ee8; --tint: #edf2ff; --select: #7f9fff; --on-select: #172033; --hover: #eaeef4; --danger: #b24445; --shadow: 0 12px 40px #17243c20;
-  color-scheme: light;
-}
-:root[data-theme="dark"] { --paper: #202329; --surface: #282c34; --ink: #e6e9ef; --muted: #a2aab7; --line: #383e49; --blue: #91afff; --tint: #303e5b; --select: #46629e; --on-select: #fff; --hover: #333944; --danger: #f49c9b; --shadow: 0 12px 40px #0005; color-scheme: dark; }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) { --paper: #202329; --surface: #282c34; --ink: #e6e9ef; --muted: #a2aab7; --line: #383e49; --blue: #91afff; --tint: #303e5b; --select: #46629e; --on-select: #fff; --hover: #333944; --danger: #f49c9b; --shadow: 0 12px 40px #0005; color-scheme: dark; }
-}
+@import './styles/tokens.css';
+
 * { box-sizing: border-box; }
 body { margin: 0; height: 100dvh; color: var(--ink); background: var(--paper); overflow: hidden; }
 button, input, textarea { font: inherit; color: inherit; }
@@ -54,7 +45,6 @@ dialog::backdrop { background: #15213a18; }
 .more-menu button span { margin-left: auto; color: var(--muted); font-size: 11px; }
 .more-menu svg { color: var(--muted); width: 16px; height: 16px; }
 .more-menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 6px; }
-.danger { color: var(--danger); }
 .panel { position: fixed; inset: 52px 10px 12px; width: auto; height: auto; max-height: none; max-width: none; margin: 0; border-radius: 10px; overflow: hidden; }
 .panel[open] { display: flex; flex-direction: column; }
 .panel-header { display: flex; align-items: center; justify-content: space-between; padding: 13px 15px 8px 20px; flex-shrink: 0; }

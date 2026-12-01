@@ -1,3 +1,4 @@
+import { isBackdropClick } from '../ui/dom';
 import { enUS } from '../i18n/en-US';
 import type { ResolvedLocale } from '../i18n';
 import type { HistoryHit, SearchHit, SearchPaletteActions, TagSummary } from './types';
@@ -88,6 +89,9 @@ export class PaletteDialog {
     this.dialog.setAttribute('aria-labelledby', heading.id);
     this.dialog.append(header, label, this.controls, this.status, this.list);
     root.append(this.dialog);
+    this.dialog.addEventListener('click', event => {
+      if (isBackdropClick(event, this.dialog)) this.close();
+    });
     this.dialog.addEventListener('cancel', e => { e.preventDefault(); this.close(); });
     this.dialog.addEventListener('keydown', event => {
       if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
@@ -199,10 +203,21 @@ export function disappearanceBadge(hit: HistoryHit, locale: ResolvedLocale = 'zh
   return hit.still_in_current ? interval + '，当前正文已重新出现' : interval;
 }
 
-function snippetNode(hit: HistoryHit | SearchHit) {
-  const el = document.createElement('p');
+export function snippetNode(hit: HistoryHit | SearchHit, tag: 'p' | 'span' = 'p') {
+  const el = document.createElement(tag);
   el.append(renderHighlightedSnippet(hit.snippet, hit.snippet_match_start, hit.snippet_match_end));
   return el;
+}
+
+export function historyHitContent(hit: HistoryHit, locale: ResolvedLocale, titleText: string) {
+  const title = document.createElement('strong');
+  title.textContent = titleText;
+  const snippet = snippetNode(hit);
+  snippet.className = 'history-hit-snippet';
+  const badge = document.createElement('small');
+  badge.className = 'history-hit-badge';
+  badge.textContent = disappearanceBadge(hit, locale);
+  return [title, snippet, badge];
 }
 
 export interface SearchOpenOptions { query?: string; mode?: 'notes' | 'history'; deleted?: boolean }
@@ -350,14 +365,11 @@ export class SearchPaletteController {
   }
 
   private historyRow(hit: HistoryHit, signal: AbortSignal) {
-    const title = document.createElement('strong');
-    title.textContent = hit.note_title + (hit.note_deleted ? '（回收站）' : '');
-    const badge = document.createElement('p');
-    badge.textContent = disappearanceBadge(hit);
+    const content = historyHitContent(hit, 'zh-CN', hit.note_title + (hit.note_deleted ? '（回收站）' : ''));
     const copy = this.action('仅复制片段', () => this.actions.onCopySnippet(hit.snippet), signal, false);
     const restore = this.action('恢复为新便签', () => this.actions.onRestoreAsNew(hit), signal, true);
     copy.className = 'secondary';
     restore.className = 'primary';
-    this.view.addRow([title, snippetNode(hit), badge, copy, restore], () => copy.click());
+    this.view.addRow([...content, copy, restore], () => copy.click());
   }
 }

@@ -1,0 +1,41 @@
+.panel-actions:has(.history-action-group) { flex-wrap: wrap; }
+.history-action-group { display: flex; flex-wrap: wrap; gap: 4px; }
+
+.diff-view {
+  min-height: 4em;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  font: 12px/1.65 Consolas, monospace;
+  tab-size: 4;
+}
+
+.diff-line {
+  display: flex;
+  min-height: 1.65em;
+  gap: 6px;
+  padding-inline: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border-inline-start: 2px solid transparent;
+}
+
+.diff-line.insert {
+  background: light-dark(#edf4ec, #29382e);
+  border-inline-start-color: light-dark(#739272, #91ab90);
+}
+
+.diff-line.delete {
+  background: light-dark(#f8edec, #3c2e30);
+  border-inline-start-color: light-dark(#ad8480, #bc9391);
+}
+
+.diff-line.equal { color: var(--muted); }
+.diff-line .line-number {
+  flex: 0 0 3ch;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  user-select: none;
+}

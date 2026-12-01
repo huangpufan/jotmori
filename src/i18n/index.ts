@@ -52,3 +52,5 @@ export function createI18n(initialSetting: LocaleSetting = 'system', navigatorLa
     },
   };
 }
+
+export type I18n = ReturnType<typeof createI18n>;

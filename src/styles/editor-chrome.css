@@ -1,0 +1,86 @@
+/* Load after style.css so the source and reading surfaces share the zoom setting. */
+.markdown-document, #editor {
+  font-size: var(--editor-font-size, 16px);
+}
+
+.markdown-block pre {
+  padding: 12px 40px 12px 14px;
+}
+
+.markdown-block[data-code-lang] {
+  position: relative;
+}
+
+.markdown-block[data-code-lang]::before {
+  content: attr(data-code-lang);
+  position: absolute;
+  z-index: 1;
+  inset: 7px 5px auto auto;
+  max-width: 32px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font: 10px/1.5 Consolas, monospace;
+  pointer-events: none;
+}
+
+@media (hover: hover) {
+  .code-copy { opacity: 0; }
+  .markdown-block:hover .code-copy,
+  .markdown-block:focus-within .code-copy,
+  .code-copy.copied { opacity: 1; }
+}
+
+.markdown-block:hover[data-code-lang]::before,
+.markdown-block:focus-within[data-code-lang]::before,
+.markdown-block:has(.code-copy.copied)::before {
+  visibility: hidden;
+}
+
+@media (hover: none) {
+  .markdown-block:has(.code-copy)::before { display: none; }
+}
+
+.statusbar {
+  gap: 6px;
+  padding-inline: clamp(8px, 4vw, 24px);
+}
+
+#mode-toggle, .tag-pill, .starred-filter {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 2px 7px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+#star[aria-pressed="true"] {
+  color: light-dark(#89631e, #e0bc78);
+  background: light-dark(#f3ecde, #40392d);
+}
+
+#count, #zoom-indicator {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+#zoom-indicator:empty, #zoom-indicator[data-size="16"] { display: none; }
+
+.loading-actions { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; }
+.loading-actions button { border-radius: 5px; }
+
+@media (max-width: 340px) {
+  .jot-find-bar { inset-inline: 4px; max-width: none; }
+  .statusbar { gap: 3px; }
+  #mode-toggle { padding-inline: 5px; }
+}
+
+/* The expanded action menu must remain reachable at the minimum window height. */
+.more-menu { max-height: calc(100dvh - 60px); overflow-y: auto; }
