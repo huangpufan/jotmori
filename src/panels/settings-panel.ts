@@ -9,6 +9,15 @@ import type { DesktopInfo, LocaleSetting, Settings } from '../types';
 import { $ } from '../ui/dom';
 import type { ModalHost } from '../ui/modal-host';
 
+const paperTints = ['paper', 'warm', 'sage', 'slate'] as const;
+const tintKey = 'jotmori.paperTint';
+
+export function restorePaperTint() {
+  let stored: string | null = null;
+  try { stored = window.localStorage.getItem(tintKey); } catch { /* Storage may be unavailable. */ }
+  document.documentElement.dataset.paper = paperTints.find(tint => tint === stored) ?? 'paper';
+}
+
 interface Preferences {
   readonly settings?: Settings;
   readonly info?: DesktopInfo;
@@ -19,7 +28,7 @@ interface Preferences {
 }
 
 export class SettingsPanel {
-  constructor(private actions: Pick<NoteActions, 'busy' | 'perform' | 'i18n' | 'bridge'>,
+  constructor(private actions: Pick<NoteActions, 'busy' | 'perform' | 'i18n' | 'bridge' | 'notice'>,
     private host: ModalHost, private preferences: Preferences, private maintenance: MaintenanceService) {
     registerWindowCommand(document.body, 'note.openScratchpad', () =>
       maintenance.openScratchpad(preferences.settings?.scratchpad_id));
@@ -30,6 +39,7 @@ export class SettingsPanel {
     const t = this.actions.i18n.t;
     this.host.openPanel('settings', t('settings'), `<div class="settings-content">
       <fieldset><legend data-label="appearance"></legend><div class="theme-options"><label><input type="radio" name="theme" value="system"/><span data-label="themeSystem"></span></label><label><input type="radio" name="theme" value="light"/><span data-label="themeLight"></span></label><label><input type="radio" name="theme" value="dark"/><span data-label="themeDark"></span></label></div></fieldset>
+      <label><span data-label="paperTint"></span> <select name="paper-tint"><option value="paper" data-label="paper"></option><option value="warm" data-label="warm"></option><option value="sage" data-label="sage"></option><option value="slate" data-label="slate"></option></select></label>
       <fieldset><legend data-label="language"></legend><div class="theme-options"><label><input type="radio" name="locale" value="system"/><span data-label="langSystem"></span></label><label><input type="radio" name="locale" value="zh-CN"/><span data-label="langZh"></span></label><label><input type="radio" name="locale" value="en-US"/><span data-label="langEn"></span></label></div></fieldset>
       <fieldset><legend data-label="fontSizeLabel"></legend><div class="zoom-controls"><button id="font-dec" aria-label="${t('zoomOutLabel')}" class="secondary" type="button">A-</button><span id="font-size-val"></span><button id="font-inc" aria-label="${t('zoomInLabel')}" class="secondary" type="button">A+</button><button id="font-reset" class="secondary" type="button" data-label="zoomReset"></button></div></fieldset>
       <fieldset><legend data-label="startup"></legend><label class="check-option"><input id="autostart" type="checkbox"/><span data-label="autostartLabel"></span></label><p class="help" data-label="autostartHelp"></p></fieldset>
@@ -69,6 +79,14 @@ export class SettingsPanel {
         }
       });
     }
+
+    const tint = $<HTMLSelectElement>('.settings-content select[name="paper-tint"]');
+    tint.value = document.documentElement.dataset.paper ?? 'paper';
+    tint.onchange = () => {
+      document.documentElement.dataset.paper = tint.value;
+      try { window.localStorage.setItem(tintKey, tint.value); }
+      catch (error) { this.actions.notice(String(error)); }
+    };
 
     const currentLocale = this.preferences.settings.locale ?? 'system';
     for (const input of document.querySelectorAll<HTMLInputElement>('input[name="locale"]')) {

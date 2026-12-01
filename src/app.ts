@@ -1,11 +1,14 @@
+import type { WindowBridge } from './bridge';
 import { createFindBar } from './editor/find-replace';
+import { bindSlash, isoDate } from './editor/slash-menu';
 import { clickedReference } from './editor/wikilink';
 import { createI18n } from './i18n';
 import { MarkdownEditor } from './markdown';
 import { HistoryPanel } from './panels/history-panel';
 import { NotesPanelController } from './panels/notes-panel';
-import { SettingsPanel } from './panels/settings-panel';
-import { CommandPalette, CommandRegistry } from './search/commands';
+import { bindStats } from './panels/stats-popover';
+import { restorePaperTint, SettingsPanel } from './panels/settings-panel';
+import { CommandPalette, CommandRegistry, plainText } from './search/commands';
 import { MaintenanceService } from './services/maintenance';
 import type { NoteSession } from './session';
 import { SessionCache } from './session-cache';
@@ -17,7 +20,7 @@ import { checkpointOrSaveSelection, navigateToNote, type NoteActions } from './s
 import { bindShellShortcuts } from './shell/shortcuts';
 import { bindWindowDrag } from './shell/window-drag';
 import { ActiveNoteTransitionOwner, type SelectionTarget, type TransitionKind } from './transition';
-import type { Bootstrap, Bridge, DesktopInfo, LocaleSetting, Note, Request, Settings, Version } from './types';
+import type { Bootstrap, DesktopInfo, LocaleSetting, Note, Request, Settings, Version } from './types';
 import { $ } from './ui/dom';
 import { ModalHost } from './ui/modal-host';
 import './style.css';
@@ -50,7 +53,11 @@ export class App {
 
   private get busy() { return this.lifetime.signal.aborted || this.booting || this.transitions.busy; }
 
-  constructor(private bridge: Bridge) {
+  private colorScheme = window.matchMedia?.('(prefers-color-scheme: dark)');
+  private closeStats: () => void;
+  private closeSlash: () => void;
+
+  constructor(private bridge: WindowBridge) {
     this.textarea = $('#editor');
     this.markdown = new MarkdownEditor(this.textarea, {
       onOpenExternalUrl: url => {
@@ -85,7 +92,7 @@ export class App {
     };
     const actions: NoteActions = {
       bridge: new Proxy(bridge, {
-        get(target, key: keyof Bridge) {
+        get(target, key: keyof WindowBridge) {
           return key === 'data' ? localizedData : target[key]?.bind(target);
         },
       }),
@@ -104,7 +111,7 @@ export class App {
     this.editor = this.bind(signal);
     this.history = new HistoryPanel(actions, this.modals, (text, selection) => this.markdown.set(text, selection));
     this.notes = new NotesPanelController(actions, this.modals, () => this.transitions.cancelPendingNavigation(),
-      (id, version) => this.history.restoreVersionAsNew(id, version), title => this.newNote(title));
+      (id, version) => this.history.restoreVersionAsNew(id, version), title => this.newNote('# ' + title));
     this.maintenance = new MaintenanceService(actions, this.modals, session => {
       this.markdown.set(session.note.content, session.selection);
       this.renderStatus();
@@ -119,6 +126,13 @@ export class App {
     }, this.maintenance);
     bindWindowDrag(bridge, actions.notice, signal);
     this.maintenance.bindImport(signal);
+    restorePaperTint();
+    this.colorScheme?.addEventListener('change', () => {
+      if (this.settings?.theme === 'system') this.applyTheme();
+    }, { signal });
+    this.closeStats = bindStats($('#count button'), this.i18n, () => this.current?.note);
+    this.closeSlash = bindSlash(this.textarea, this.markdown, this.i18n,
+      () => !this.busy && !this.editor.composing && !this.modals.isOpen(), signal);
     this.bindChrome();
     void this.boot();
   }
@@ -126,6 +140,13 @@ export class App {
   private createCommandPalette() {
     const registry = new CommandRegistry({
       'note.new': () => this.newNote(),
+      'note.insertDate': () => {
+        if (this.busy || this.editor.composing) return;
+        const { start, end } = this.markdown.getSelection();
+        this.markdown.replaceRange(start, end, isoDate());
+      },
+      'note.copyPlainText': () => navigator.clipboard.writeText(plainText(this.markdown.text)),
+      'note.duplicate': () => this.newNote(this.markdown.text),
       'note.search': () => this.notes.openList(false, false),
       'note.searchHistory': () => this.notes.openList(false, true),
       'note.outline': () => this.openOutline(),
@@ -153,7 +174,7 @@ export class App {
     });
     return new CommandPalette(document.body, registry, this.i18n.getLocale() === 'en-US' ? 'en' : 'zh',
       error => this.notice(String(error)),
-      () => !this.busy && !!this.current && !this.textarea.disabled && !this.modals.panel.open && !this.modals.menu.open &&
+      () => !this.busy && !!this.current && !this.editor.composing && !this.textarea.disabled && !this.modals.panel.open && !this.modals.menu.open &&
         !isRecordingShortcut(),
       () => this.focusEditor());
   }
@@ -234,6 +255,8 @@ export class App {
   private finishRecall() {
     if (!this.recallPending || this.busy || this.textarea.disabled || !this.current) return;
     this.recallPending = false;
+    this.closeStats();
+    this.closeSlash();
     this.modals.closeAll();
     if (!this.findBar.element.hidden) this.findBar.close();
     this.focusEditor();
@@ -393,6 +416,8 @@ export class App {
 
   private activate(note: Note, target?: SelectionTarget) {
     if (this.lifetime.signal.aborted) return;
+    this.closeStats();
+    this.closeSlash();
     this.current = this.sessions.getOrCreate(note, this.bridge.data, () => this.renderStatus(), note.id);
     this.current.t = this.i18n.t;
     this.current.note.starred = note.starred;
@@ -479,13 +504,12 @@ export class App {
     });
   }
 
-  private async newNote(title?: string) {
+  private async newNote(content?: string) {
     await this.perform(async () => {
       await checkpointOrSaveSelection(this.current!, 'switch');
       const note = await this.bridge.data<Note>({ type: 'create_note' });
       this.modals.closeAll(); this.activate(note);
-      if (title) {
-        const content = '# ' + title;
+      if (content) {
         const selection = { start: content.length, end: content.length, direction: 'none' as const };
         this.current!.edit(content, selection);
         this.markdown.set(content, selection);
@@ -504,7 +528,12 @@ export class App {
     await navigateToNote(this.transitions, this.noteActions, this.modals, id, target, kind, searchContext);
   }
 
-  private applyTheme() { document.documentElement.dataset.theme = this.settings?.theme || 'system'; }
+  private applyTheme() {
+    const theme = this.settings?.theme ?? 'system';
+    document.documentElement.dataset.theme = theme;
+    const dark = theme === 'dark' || (theme === 'system' && !!this.colorScheme?.matches);
+    void this.bridge.setWindowTheme?.(dark).catch(error => this.notice(String(error)));
+  }
 
   destroy() {
     if (this.lifetime.signal.aborted) return;

@@ -27,20 +27,59 @@ const SHADOW_FRAME: Margins = Margins {
     bottom: 1,
 };
 
+#[cfg(any(windows, test))]
+const fn colorref(r: u8, g: u8, b: u8) -> u32 {
+    (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
+}
+
+#[cfg(windows)]
+use std::ffi::c_void;
+
+#[cfg(windows)]
+#[link(name = "dwmapi")]
+extern "system" {
+    fn DwmSetWindowAttribute(
+        hwnd: *mut c_void,
+        attribute: u32,
+        value: *const c_void,
+        size: u32,
+    ) -> i32;
+    fn DwmExtendFrameIntoClientArea(hwnd: *mut c_void, margins: *const Margins) -> i32;
+}
+
+#[cfg(windows)]
+pub fn apply_theme_chrome(window: &tauri::WebviewWindow, dark: bool) {
+    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    if let Ok(hwnd) = window.hwnd() {
+        let immersive = i32::from(dark);
+        let border = if dark {
+            colorref(0x2d, 0x32, 0x3b)
+        } else {
+            colorref(0xd8, 0xde, 0xe9)
+        };
+        unsafe {
+            DwmSetWindowAttribute(
+                hwnd.0,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                (&immersive as *const i32).cast(),
+                size_of::<i32>() as u32,
+            );
+            DwmSetWindowAttribute(
+                hwnd.0,
+                DWMWA_BORDER_COLOR,
+                (&border as *const u32).cast(),
+                size_of::<u32>() as u32,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn apply_theme_chrome(_window: &tauri::WebviewWindow, _dark: bool) {}
+
 #[cfg(windows)]
 pub fn apply_window_style(window: &tauri::WebviewWindow) {
-    use std::ffi::c_void;
-    #[link(name = "dwmapi")]
-    extern "system" {
-        fn DwmSetWindowAttribute(
-            hwnd: *mut c_void,
-            attribute: u32,
-            value: *const c_void,
-            size: u32,
-        ) -> i32;
-        fn DwmExtendFrameIntoClientArea(hwnd: *mut c_void, margins: *const Margins) -> i32;
-    }
-
     if let Ok(hwnd) = window.hwnd() {
         // DWM copies both inputs. Unsupported attributes on older systems are advisory.
         unsafe {
@@ -67,6 +106,13 @@ pub fn apply_window_style(_window: &tauri::WebviewWindow) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packs_rgb_as_windows_colorref() {
+        assert_eq!(colorref(0xff, 0, 0), 0x000000ff);
+        assert_eq!(colorref(0x2d, 0x32, 0x3b), 0x003b322d);
+        assert_eq!(colorref(0xd8, 0xde, 0xe9), 0x00e9ded8);
+    }
 
     #[test]
     fn validate_dwm_constants() {

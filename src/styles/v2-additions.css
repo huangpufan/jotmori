@@ -2,6 +2,7 @@
 @import './panels.css';
 @import './history-diff.css';
 @import './settings.css';
+@import './themes.css';
 
 @media (forced-colors: active) {
   button { border: 1px solid ButtonBorder; }

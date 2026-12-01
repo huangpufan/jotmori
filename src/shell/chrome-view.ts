@@ -29,7 +29,7 @@ export class ChromeView {
         <div class="statusbar-right">
           <button id="mode-toggle" class="mode-pill" type="button" title="${t('toggleModeTitle')}">${t('modeSource')}</button>
           <span id="zoom-indicator" class="zoom-pill" hidden></span>
-          <span id="count">${t('appName')}</span>
+          <span id="count"><button type="button" title="${t('noteStats')}">${t('appName')}</button></span>
         </div>
       </footer>
       <dialog role="menu" id="menu" class="more-menu" aria-label="${t('more')}">
@@ -80,6 +80,7 @@ export class ChromeView {
 
     const t = this.i18n.t;
     $('#notes').setAttribute('aria-label', t('switchNote'));
+    $('#count button').title = t('noteStats');
     $('#notes').title = `${t('switchNote')} · Ctrl+P`;
     $('#new').setAttribute('aria-label', t('newNote')); $('#new').title = t('newNote');
     $('#more').setAttribute('aria-label', t('more')); $('#more').title = t('more');
@@ -127,7 +128,7 @@ export class ChromeView {
     const selected = s.selection.start !== s.selection.end
       ? selectionCodePoints(s.note.content, s.selection.start, s.selection.end)
       : 0;
-    $('#count').textContent = this.i18n.formatCharCount(s.codePointCount, selected);
+    $('#count button').textContent = this.i18n.formatCharCount(s.codePointCount, selected);
   }
 
   renderStatus(s: NoteSession | undefined, composing: boolean, isReading: boolean) {

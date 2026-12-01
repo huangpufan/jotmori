@@ -16,6 +16,9 @@ function commandText(key: MessageKey, aliases: string, shortcut?: string): Comma
 // Search across both languages regardless of the displayed locale.
 export const catalog = {
   'note.new': commandText('newNote', '创建 新笔记 create blank', 'Ctrl+N'),
+  'note.insertDate': commandText('insertDate', 'today date 日期', 'Ctrl+Shift+D'),
+  'note.duplicate': commandText('duplicateNote', 'clone copy 副本'),
+  'note.copyPlainText': commandText('copyPlainText', 'clipboard 纯文本'),
   'note.search': commandText('searchNotes', '查找 全文 切换便签 find switch list', 'Ctrl+P'),
   'note.searchHistory': commandText('searchVersions', '找回删掉的句子 历史搜索 recover lost text history'),
   'note.outline': commandText('outline', '目录 跳转 headings jump contents', 'Ctrl+Shift+O'),

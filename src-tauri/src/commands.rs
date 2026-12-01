@@ -15,6 +15,11 @@ use std::sync::{atomic::Ordering, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 #[tauri::command]
+pub(super) fn set_window_theme(window: tauri::WebviewWindow, dark: bool) {
+    super::windows_dwm::apply_theme_chrome(&window, dark);
+}
+
+#[tauri::command]
 pub(super) async fn data(
     app: AppHandle,
     state: State<'_, Desktop>,

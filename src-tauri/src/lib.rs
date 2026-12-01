@@ -184,6 +184,12 @@ pub fn run() {
                 .build(app)?;
             let w = app.get_webview_window("main").ok_or("missing window")?;
             windows_dwm::apply_window_style(&w);
+            let dark = match settings.theme.as_str() {
+                "dark" => true,
+                "light" => false,
+                _ => matches!(w.theme(), Ok(tauri::Theme::Dark)),
+            };
+            windows_dwm::apply_theme_chrome(&w, dark);
             w.set_always_on_top(settings.pinned)?;
             if let Some(g) = geometry {
                 w.set_position(tauri::PhysicalPosition::new(g.x, g.y))?;
@@ -200,6 +206,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::data,
             commands::desktop_info,
+            commands::set_window_theme,
             #[cfg(windows)]
             windows_memory::set_memory_idle,
             window_state::set_pinned,

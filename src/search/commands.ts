@@ -1,3 +1,6 @@
+import { marked } from 'marked';
+import { safeMarkedLexer } from '../editor/safe-marked';
+import { sanitizeReadingFragment } from '../editor/html';
 import { createI18n } from '../i18n';
 import { catalog, type CommandText } from '../i18n/command-catalog';
 import { button, PaletteDialog } from './palette';
@@ -8,6 +11,24 @@ export type CommandId = keyof typeof catalog;
 type CommandHandler = () => void | Promise<void>;
 export type CommandHandlers = Partial<Record<CommandId, CommandHandler>>;
 export interface PaletteCommand<Id extends string = CommandId> { id: Id; label: string; subtitle: string; shortcut?: string }
+
+export function plainText(source: string) {
+  const tokens = safeMarkedLexer(source);
+  if (!tokens) return source;
+  const fragment = sanitizeReadingFragment(marked.parser(tokens));
+  for (const el of fragment.querySelectorAll('br,img,input')) {
+    switch (el.localName) {
+      case 'br': el.replaceWith('\n'); break;
+      case 'img': el.replaceWith(el.getAttribute('alt') ?? ''); break;
+      case 'input': el.replaceWith(el.hasAttribute('checked') ? '☑' : '☐'); break;
+    }
+  }
+  for (const table of fragment.querySelectorAll('table')) {
+    table.replaceWith(Array.from(table.rows, row =>
+      Array.from(row.cells, cell => cell.textContent).join('\t')).join('\n'));
+  }
+  return (fragment.textContent ?? '').replace(/\n$/, '');
+}
 
 const normalize = (text: string) => text.normalize('NFKC').toLowerCase().replace(/\s*\+\s*/g, '+').trim();
 
@@ -66,7 +87,15 @@ export class CommandPalette<Extra extends string = never> {
   private listeners = new AbortController();
   private keyboard = (event: KeyboardEvent) => {
     if (event.isComposing || !event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey ||
-        event.key.toLowerCase() !== 'p') return;
+        event.keyCode === 229) return;
+    const key = event.key.toLowerCase();
+    if (key === 'd' && event.target instanceof Element && event.target.closest('.markdown-document') && this.canOpen()) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!event.repeat) void this.registry.execute('note.insertDate').catch(e => this.onError?.(e));
+      return;
+    }
+    if (key !== 'p') return;
     if (!this.canOpen()) return;
     // The host also binds Ctrl+P on document. Claim only this exact chord.
     event.preventDefault();

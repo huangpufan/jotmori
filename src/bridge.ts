@@ -2,7 +2,12 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { Bridge } from './types';
 
-export const bridge: Bridge = {
+export interface WindowBridge extends Bridge {
+  setWindowTheme?(dark: boolean): Promise<void>;
+}
+
+export const bridge: WindowBridge = {
+  setWindowTheme: dark => invoke('set_window_theme', { dark }),
   data: request => invoke('data', { request }),
   info: () => invoke('desktop_info'),
   pin: value => invoke('set_pinned', { value }),
