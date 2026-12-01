@@ -297,7 +297,7 @@ it('confirms all trash IDs even when a filtered list contains a single match', a
   await app.loadList(true);
   expect(document.querySelectorAll('.note-row')).toHaveLength(1);
   el('#empty-trash').click();
-  await vi.waitFor(() => expect(el('#panel-notice').textContent).toContain('（2）'));
+  await vi.waitFor(() => expect(el('#panel-notice').textContent).toContain('(2)'));
   el('#panel-notice button.danger').click();
   await vi.waitFor(() => expect(data).toHaveBeenCalledWith({ type: 'empty_trash', expected_ids: ['shown', 'hidden'] }));
 });

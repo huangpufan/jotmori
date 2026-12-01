@@ -7,7 +7,7 @@ const control = async (page: Page, control: string) => {
 };
 const saved = (page: Page) => expect(page.locator('#save-label')).toHaveText('已保存');
 const emit = (page: Page, event: string, payload?: unknown) => page.evaluate(({ event, payload }) => (window as any).__test.emit(event, payload), { event, payload });
-const menu = async (page: Page, item: string) => { await page.getByRole('button', { name: '更多', exact: true }).click(); await page.locator('#menu').getByRole('button', { name: item, exact: true }).click(); };
+const menu = async (page: Page, item: string) => { await page.getByRole('button', { name: '更多', exact: true }).click(); await page.locator('#menu').getByRole('menuitem', { name: item, exact: true }).click(); };
 test.beforeEach(async ({ page }) => {
   await control(page, 'reset'); await page.goto('/tests/ui.html'); await expect(page.getByRole('textbox', { name: '便签正文', exact: true })).toBeEnabled(); await saved(page);
 });

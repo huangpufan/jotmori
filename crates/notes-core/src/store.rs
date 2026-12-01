@@ -441,7 +441,6 @@ impl Store {
                     &id,
                     version_id,
                 )?;
-                self.set_setting("active_id", &note.id)?;
                 Ok(json!(note))
             }
             Request::PurgeNote { id } => Ok(json!(crate::maintenance::purge_trashed_note(

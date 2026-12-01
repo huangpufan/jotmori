@@ -13,7 +13,7 @@ if (!version || pkg.version !== version || tauri.version !== version) {
 }
 
 const count = Object.keys(markedParserDifferenceHTML).length;
-if (count > 33) throw Error(`INV-07: ${count} parser exceptions exceed the ceiling of 33`);
+if (count > 10) throw Error(`INV-07: ${count} parser exceptions exceed the ceiling of 10`);
 const fixes = await read('src/editor/marked-fixes.md');
 const matches = fixes.match(/matches (\d+)\/(\d+) and (\d+)\/(\d+)/);
 if (matches) {
@@ -27,7 +27,7 @@ for (const claim of fixes.matchAll(/(\d+) remaining (?:exceptions|differences)/g
 }
 
 const specs = await checkSpecCoverage(caseMinimums());
-console.log(`Versions match at ${version}. Parser exceptions: ${count}/33. Benchmark specs covered: ${specs}.`);
+console.log(`Versions match at ${version}. Parser exceptions: ${count}/10. Benchmark specs covered: ${specs}.`);
 const reviewed = (await read('SSOT/README.md')).match(/^reviewed_through:\s*([0-9a-f]+)$/m)?.[1];
 const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: new URL('../', import.meta.url), encoding: 'utf8' }).stdout?.trim();
 if (!head || !reviewed || !head.startsWith(reviewed)) {
