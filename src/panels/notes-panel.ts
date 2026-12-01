@@ -47,6 +47,7 @@ export class NotesPanelController {
     private createWithTitle: (title: string) => Promise<void>) {}
 
   quickSwitch() {
+    if (this.actions.busy || this.actions.composing) return;
     const id = this.visits.previous();
     if (id) void this.actions.switchNote(id);
   }
@@ -76,6 +77,7 @@ export class NotesPanelController {
   }
 
   openReferences(source: string) {
+    if (this.actions.busy || !this.actions.current) return;
     const t = this.actions.i18n.t;
     const add = this.choices(t('localLinks'), t('noLocalLinks'));
     const seen = new Set<string>();

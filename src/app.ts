@@ -346,8 +346,10 @@ export class App {
   }
 
   private openOutline() {
+    if (this.busy || !this.current) return;
     this.notes.openOutline(this.markdown.text, (start, end) => {
-      this.current!.selection = { start, end, direction: 'forward' };
+      if (!this.current) return;
+      this.current.selection = { start, end, direction: 'forward' };
       this.focusEditor();
       this.markdown.revealRange(start, end);
     });

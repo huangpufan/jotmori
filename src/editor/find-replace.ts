@@ -15,15 +15,35 @@ function findPattern(query: string, options: FindOptions) {
   } catch { return null; }
 }
 
+function canUseIndexOf(query: string, options: FindOptions) {
+  return !options.regex && !options.wholeWord && !/[\uD800-\uDFFF]/.test(query)
+    && (options.caseSensitive || query.toLowerCase() === query.toUpperCase());
+}
+
+function advanceZeroWidth(text: string, pattern: RegExp) {
+  const cp = text.codePointAt(pattern.lastIndex);
+  if (cp === undefined) return false;
+  pattern.lastIndex += cp > 0xffff ? 2 : 1;
+  return true;
+}
+
 function collectMatches(text: string, query: string, options: FindOptions) {
   const matches: FindMatch[] = [];
   if (query) {
+    if (canUseIndexOf(query, options)) {
+      for (let at = text.indexOf(query); at >= 0; at = text.indexOf(query, at + query.length)) {
+        if (matches.length === MAX_FIND_MATCHES) return { matches, truncated: true };
+        matches.push({ start: at, end: at + query.length });
+      }
+      return { matches, truncated: false };
+    }
     const pattern = findPattern(query, options);
     if (!pattern) return { matches, truncated: false, invalid: true };
-    // matchAll advances zero-width matches by a Unicode code point.
-    for (const match of text.matchAll(pattern)) {
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(text)) !== null) {
       if (matches.length === MAX_FIND_MATCHES) return { matches, truncated: true };
       matches.push({ start: match.index, end: match.index + match[0].length });
+      if (!match[0].length && !advanceZeroWidth(text, pattern)) break;
     }
   }
   return { matches, truncated: false };
@@ -93,12 +113,14 @@ export class FindReplaceController extends EventTarget {
     if (!pattern) return 0;
     let start = -1, end = 0, count = 0;
     const body: string[] = [];
-    for (const match of text.matchAll(pattern)) {
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(text)) !== null) {
       if (start < 0) start = match.index;
       else body.push(text.slice(end, match.index));
       body.push(replacement);
       end = match.index + match[0].length;
       count++;
+      if (!match[0].length && !advanceZeroWidth(text, pattern)) break;
     }
     if (!count) return 0;
     const previous = this.matches;
