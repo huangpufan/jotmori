@@ -99,6 +99,53 @@ test('local smart Enter writes one continuation, retains focus, and undoes witho
   await persisted(page, text, revision + 2);
 });
 
+test('vertical arrows stay in a wrapped paragraph until its visual boundary', async ({ page }) => {
+  const body = '同一段落正文'.repeat(80);
+  await component(page, '# 前文\n\n' + body + '\n\n后文');
+  const field = page.locator('#editor');
+  await page.getByText(body, { exact: true }).click();
+  const middle = Math.floor(body.length / 2);
+  for (const key of ['ArrowUp', 'ArrowDown']) {
+    await select(page, middle);
+    await field.press(key);
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue(body);
+    const at = await field.evaluate((el: HTMLTextAreaElement) => el.selectionStart);
+    expect(key === 'ArrowUp' ? at < middle : at > middle).toBe(true);
+  }
+  await select(page, 1);
+  await field.press('ArrowUp');
+  await expect(field).toHaveValue('前文');
+  await field.press('ArrowDown');
+  await expect(field).toHaveValue(body);
+  await select(page, body.length - 1);
+  await field.press('ArrowDown');
+  await expect(field).toHaveValue('后文');
+});
+
+for (const marker of ['10) ', '- [x] ']) {
+  test('local mid-line Enter and unwrap each undo in one revision for ' + marker, async ({ page }) => {
+    const original = '# 前文\r\n\r\n' + marker + '左右';
+    const revision = await openNote(page, original);
+    const field = page.locator('#editor');
+    await page.getByText('左右', { exact: true }).click();
+    await select(page, 1);
+    await field.press('Enter');
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue('右');
+    expect(await field.evaluate((el: HTMLTextAreaElement) => el.selectionStart)).toBe(0);
+    await persisted(page, original.replace('左右', '左\r\n' + (marker === '10) ' ? '11) ' : '- [ ] ') + '右'), revision + 1);
+    await field.press('Control+z');
+    await persisted(page, original, revision + 2);
+    await field.press('Home');
+    await field.press('Backspace');
+    await persisted(page, original.replace(marker, ''), revision + 3);
+    await expect(field).toHaveValue('左右');
+    await field.press('Control+z');
+    await persisted(page, original, revision + 4);
+  });
+}
+
 test('native formatting, URL paste, indent and dedent use one event pair each', async ({ page, context }) => {
   const text = '- first\n- last';
   await component(page, text);

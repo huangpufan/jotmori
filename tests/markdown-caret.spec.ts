@@ -187,15 +187,15 @@ test('empty middle table cells keep the later cell mapped to its own source', as
 
 for (const entry of [
   {name:'heading', part:'## 甲乙', selector:'h2'},
-  {name:'nested list', part:'1. 外层\n   - 甲乙\n2. 邻项', selector:'ul .markdown-leaf'},
-  {name:'quote', part:'> 甲乙', selector:'blockquote .markdown-leaf'},
+  {name:'nested list', part:'1. 外层\n   - 甲乙\n2. 邻项', selector:'ul .markdown-leaf', key:'Shift+Enter'},
+  {name:'quote', part:'> 甲乙', selector:'blockquote .markdown-leaf', key:'Shift+Enter'},
   {name:'fenced code', part:'```txt\n甲乙\n```', selector:'pre code'},
   {name:'table cell', part:'|一|二|\n|---|---|\n|左|甲乙|', selector:'td:nth-child(2)'},
-]) test(`Enter inside ${entry.name} writes the literal newline and is undoable after rendering`, async ({page}) => {
+]) test(`${entry.key ?? 'Enter'} inside ${entry.name} writes the literal newline and is undoable after rendering`, async ({page}) => {
   const original = '# 前文\n\n' + entry.part + '\n\n末尾邻段';
   const editor = await open(page, original);
   await clickBefore(page,page.locator(entry.selector),'乙');
-  await page.keyboard.press('Enter');
+  await page.keyboard.press(entry.key ?? 'Enter');
   await expect(editor).toHaveValue('甲\n乙');
   await editor.press('Escape');
   const next = original.replace('甲乙','甲\n乙');

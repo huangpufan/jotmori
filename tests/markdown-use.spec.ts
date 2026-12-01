@@ -167,8 +167,11 @@ for(const doc of documents) for(const seed of seeds) {
           const before=model.slice(0,at), after=model.slice(at);
           let inserted='';
           for(let n=0;n<action.breaks;n++){
-            await page.keyboard.press(n%2?'Shift+Enter':'Enter');
-            inserted+='\n';
+            const key=n%2?'Shift+Enter':'Enter';
+            const line=(before+inserted).split('\n').pop()!;
+            const marker=key==='Enter' ? line.match(/^(?:- |> )/)?.[0] ?? '' : '';
+            await page.keyboard.press(key);
+            inserted+='\n'+marker;
           }
           await page.keyboard.type(action.char);
           inserted+=action.char;

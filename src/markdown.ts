@@ -5,7 +5,7 @@ import { icon } from './icons';
 import { clipboardText, isMarkdown, openHTMLContext, sanitizedHTML } from './editor/html';
 import type { EditMode, Mark, RenderBlock, SourceRange } from './editor/types';
 import type { EditorState, Selection } from './history';
-import { indentList, insertLink, smartEnter, toggleFormat, type EditorCommand, type InlineFormat } from './editor/ergonomics';
+import { blockPaste, indentList, insertLink, smartEnter, toggleFormat, unwrapPrefix, type EditorCommand, type InlineFormat } from './editor/ergonomics';
 import { FindReplaceController, type FindMatch, type FindOptions } from './editor/find-replace';
 import { FindHighlights } from './editor/find-highlights';
 import { isSafeExternalUrl } from './editor/links';
@@ -94,10 +94,17 @@ export class MarkdownEditor {
       if (e.isComposing || this.composing || input.readOnly || input.disabled) return;
       let command: EditorCommand | null = null;
       if (!e.altKey && !e.ctrlKey && !e.metaKey) {
+        if (!e.shiftKey && this.mode === 'local' && input.selectionStart === input.selectionEnd) {
+          if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && this.moveToNeighbor(e.key === 'ArrowDown')) {
+            e.preventDefault();
+            return;
+          }
+          if (e.key === 'Backspace' && input.selectionStart === 0 && !input.closest('pre')) {
+            command = unwrapPrefix(this.text, this.prefix.length);
+          }
+        }
         if (!e.shiftKey && e.key === 'Enter' && !this.appendBreak) {
-          // Local leaves keep their native mid-line split; a completed line continues its container.
-          const atEndOfLine = input.selectionEnd === input.value.length || input.value[input.selectionEnd] === '\n';
-          if (this.mode !== 'local' || atEndOfLine) command = smartEnter(this.text, this.getSelection());
+          command = smartEnter(this.text, this.getSelection());
         }
         if (e.key === 'Tab' && !this.appendBreak) command = indentList(this.text, this.getSelection(), e.shiftKey);
       } else if ((e.ctrlKey || e.metaKey) && !e.altKey) {
@@ -108,7 +115,10 @@ export class MarkdownEditor {
         if (!e.shiftKey && key === 'k') command = insertLink(this.text, this.getSelection());
       }
       if (command) {
-        e.preventDefault(); this.applyCommand(command, command.inputType, true);
+        e.preventDefault();
+        const reparse = this.mode === 'local' && (e.key === 'Backspace' || e.key === 'Tab' ||
+          (e.key === 'Enter' && input.selectionEnd < input.value.length));
+        if (this.applyCommand(command, command.inputType, true) && reparse) this.resumeAt(command.selection);
         return;
       }
       if (!e.ctrlKey && !e.metaKey && !e.altKey && input.selectionStart === input.selectionEnd) {
@@ -131,9 +141,17 @@ export class MarkdownEditor {
     input.addEventListener('paste', e => {
       const pasted = clipboardText(e.clipboardData);
       if (pasted === undefined) { e.preventDefault(); return; }
-      if (input.disabled || input.readOnly || this.composing || input.selectionStart === input.selectionEnd) return;
-      const command = insertLink(this.text, this.getSelection(), pasted);
-      if (command) { e.preventDefault(); this.applyCommand(command, command.inputType, true); }
+      if (input.disabled || input.readOnly || this.composing) return;
+      const selection = this.getSelection();
+      const command = insertLink(this.text, selection, pasted);
+      if (command) { e.preventDefault(); this.applyCommand(command, command.inputType, true); return; }
+      if (this.mode === 'local' && input.closest('p,li') && !input.closest('pre,table')) {
+        const blocks = blockPaste(this.text, selection, pasted);
+        if (blocks !== null) {
+          e.preventDefault();
+          if (this.applyFieldEdit(selection, blocks, 'insertFromPaste')) this.renderPaste();
+        }
+      }
     });
     this.preview.addEventListener('paste', e => {
       if (e.target === input || input.readOnly || input.disabled || this.composing) return;
@@ -510,12 +528,29 @@ export class MarkdownEditor {
     const after = !!(this.input.compareDocumentPosition(leaf) & Node.DOCUMENT_POSITION_FOLLOWING);
     return start > this.prefix.length || start === this.prefix.length && after ? this.text.length - this.renderedLength : 0;
   }
-  private revealClickedCaret(pointerY: number) {
-    const viewport = this.preview.getBoundingClientRect();
+  private moveToNeighbor(down: boolean) {
+    const { value, selectionStart: caret } = this.input;
+    const edge = down ? value.length : 0;
+    if (caret !== edge) {
+      if ((down ? value.slice(caret) : value.slice(0, caret)).includes('\n')) return false;
+      const [current, boundary] = this.fieldCaretRows([caret, edge]);
+      if (Math.abs(current - boundary) > 1) return false;
+    }
+    const leaves = this.leaves(this.preview);
+    const current = leaves.indexOf(this.input.parentElement!);
+    if (current < 0) return false;
+    for (let i = current + (down ? 1 : -1); i >= 0 && i < leaves.length; i += down ? 1 : -1) {
+      const leaf = leaves[i];
+      if (leaf.classList.contains('markdown-blank-line')) continue;
+      this.activateLeaf(leaf, down ? 0 : this.ranges.get(leaf)!.source.length);
+      this.revealClickedCaret(down ? this.preview.getBoundingClientRect().bottom : this.preview.getBoundingClientRect().top);
+      this.input.scrollIntoView({ block: 'nearest' });
+      return true;
+    }
+    return false;
+  }
+  private fieldCaretRows(offsets: number[]) {
     const field = this.input.getBoundingClientRect();
-    if (field.top >= viewport.top && field.bottom <= viewport.bottom) return;
-    // A short rendered link can expand into many wrapped source lines. Only
-    // measure the caret when the field actually extends outside the viewport.
     const mirror = document.createElement('div');
     const style = getComputedStyle(this.input);
     for (const property of ['font', 'line-height', 'letter-spacing', 'white-space', 'overflow-wrap',
@@ -526,13 +561,23 @@ export class MarkdownEditor {
     const text = document.createTextNode(this.input.value + '\u200b');
     mirror.append(text);
     document.body.append(mirror);
-    const caret = document.createRange();
-    caret.setStart(text, this.input.selectionStart);
-    caret.collapse(true);
-    const rect = caret.getBoundingClientRect();
-    const y = field.top + rect.top + rect.height / 2 - mirror.getBoundingClientRect().top - this.input.scrollTop;
+    const origin = field.top - mirror.getBoundingClientRect().top - this.input.scrollTop;
+    const range = document.createRange();
+    const rows = offsets.map(offset => {
+      range.setStart(text, offset);
+      range.collapse(true);
+      const rect = range.getBoundingClientRect();
+      return origin + rect.top + rect.height / 2;
+    });
     mirror.remove();
-    if (rect.height && (y < viewport.top || y > viewport.bottom)) {
+    return rows;
+  }
+  private revealClickedCaret(pointerY: number) {
+    const viewport = this.preview.getBoundingClientRect();
+    const field = this.input.getBoundingClientRect();
+    if (field.top >= viewport.top && field.bottom <= viewport.bottom) return;
+    const [y] = this.fieldCaretRows([this.input.selectionStart]);
+    if (y < viewport.top || y > viewport.bottom) {
       this.preview.scrollTop += y - Math.max(viewport.top + 2, Math.min(pointerY, viewport.bottom - 2));
     }
   }

@@ -4,6 +4,8 @@ const bridge = process.env.JOTMORI_TEST_BRIDGE_PORT || 1421;
 const reuse = false;
 export default defineConfig({
   testDir: './tests', testMatch: '*.spec.ts', workers: 1, fullyParallel: false,
+  // Keep the existing continuous-use release gate on its original population.
+  testIgnore: process.env.JOTMORI_USE_SEEDS ? '**/feishu-doc-benchmark.spec.ts' : undefined,
   timeout: 30000, expect: { timeout: 6000 },
   use: { baseURL: `http://127.0.0.1:${ui}`, locale: 'zh-CN', viewport: { width: 440, height: 560 }, trace: 'retain-on-failure', screenshot: 'only-on-failure' },
   webServer: [

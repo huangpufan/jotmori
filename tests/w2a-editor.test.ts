@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { indentList, insertLink, smartEnter, toggleFormat, type InlineFormat } from '../src/editor/ergonomics';
+import { marked } from 'marked';
+import { blockPaste, indentList, insertLink, smartEnter, toggleFormat, unwrapPrefix, type InlineFormat } from '../src/editor/ergonomics';
 import { findAllMatches } from '../src/editor/find-replace';
 import { isSafeExternalUrl } from '../src/editor/links';
 import { toggleTask } from '../src/editor/task-toggle';
@@ -41,6 +42,57 @@ describe('writing commands in source coordinates', () => {
     expect(indentList('- a', sel(2), true)).toBeNull();
     expect(indentList('paragraph', sel(1))).toBeNull();
     expect(indentList('- a\ntext', sel(0, 8))).toBeNull();
+  });
+  it.each([
+    ['1. parent', '2. child', '   1. child', '2. child'],
+    ['10) parent', '- child', '    - child', '- child'],
+    ['- parent', '10) child', '  1) child', '1) child'],
+    ['- [x] parent', '- child', '  - child', '- child'],
+    ['1. parent', '2. [ ] task', '   2. [ ] task', '2. [ ] task'],
+    ['  9. parent\r\n     continuation', '  10. child', '     1. child', '  10. child'],
+  ])('nests at the content column of %j and restores the caret', (parent, child, nested, sibling) => {
+    const text = parent + '\r\n' + child;
+    const selection = sel(text.length - 2);
+    const next = indentList(text, selection)!;
+    expect(next).toMatchObject({ text: parent + '\r\n' + nested, selection: sel(selection.start + nested.length - child.length) });
+    expect(indentList(next.text, next.selection, true)).toMatchObject({
+      text: parent + '\r\n' + sibling, selection: sel(selection.start + sibling.length - child.length),
+    });
+  });
+  it.each(['## ', '- ', '* [X] ', '  10) ', '> '])('unwraps the hidden prefix %j at the caret', prefix => {
+    const before = '前\r\n\r\n';
+    expect(unwrapPrefix(before + prefix + '正文', before.length + prefix.length)).toMatchObject({
+      text: before + '正文', selection: sel(before.length),
+    });
+    expect(unwrapPrefix(before + '正文', before.length)).toBeNull();
+  });
+  it('separates pasted blocks only where needed and leaves plain clipboard text native', () => {
+    const blocks = '## 标题\n\n- item';
+    expect(blockPaste('左右', sel(1), blocks)).toBe('\n\n' + blocks + '\n\n');
+    expect(blockPaste('左\r\n右', sel(3), '\n' + blocks + '\n\n')).toBe('\n' + blocks + '\n\n');
+    expect(blockPaste('左右', sel(1), 'plain\n\nprose')).toBeNull();
+    expect(blockPaste('```\n左右\n```', sel(5), blocks)).toBeNull();
+  });
+  it.each([['1.', '2.'], ['10)', '11)']])('nests an ordered item under %s and resumes sibling numbering', (parent, sibling) => {
+    const text = parent + ' 上项\n' + sibling + ' 甲中乙';
+    const next = indentList(text, sel(text.indexOf('乙')))!;
+    expect(next.text).toBe(parent + ' 上项\n' + ' '.repeat(parent.length + 1) + '1' + sibling.slice(-1) + ' 甲中乙');
+    expect(marked.lexer(next.text)[0]).toMatchObject({
+      type: 'list', ordered: true, items: [{ tokens: [{ type: 'text', text: '上项' }, {
+        type: 'list', ordered: true, start: 1, items: [{ text: '甲中乙' }],
+      }] }],
+    });
+    expect(next.selection).toEqual(sel(next.text.indexOf('乙')));
+    const out = indentList(next.text, next.selection, true)!;
+    expect(out.text.slice(0, out.selection.start) + '回' + out.text.slice(out.selection.end))
+      .toBe(parent + ' 上项\n' + sibling + ' 甲中回乙');
+  });
+  it('outdents selected siblings past descendants and keeps their backward selection', () => {
+    const before = '9. parent\n   1. existing\n      - detail\n';
+    const body = '   2) first\n   3) last';
+    const next = indentList(before + body, sel(before.length, before.length + body.length, 'backward'), true)!;
+    const expected = before + '10) first\n11) last';
+    expect(next).toMatchObject({ text: expected, selection: sel(before.length, expected.length, 'backward') });
   });
   it.each<InlineFormat>(['**', '*', '`', '~~'])('%s toggles with selection intact', marker => {
     const before = 'an 😀 note';

@@ -68,29 +68,135 @@ export function smartEnter(text: string, selection: Selection): EditorCommand | 
   return splice(text, start, end, newline + next, 'insertParagraph');
 }
 
+// Only remove syntax hidden before this leaf. A continuation paragraph has
+// no marker of its own, even when an earlier line starts a list or quote.
+export function unwrapPrefix(text: string, caret: number): EditorCommand | null {
+  const from = lineStart(text, caret);
+  const hidden = text.slice(from, caret);
+  const marker = listPrefix.exec(hidden) ?? quotePrefix.exec(hidden) ?? /^[ \t]*#{1,6}[ \t]+/.exec(hidden);
+  if (marker?.[0] !== hidden || touchesFence(text, caret, caret)) return null;
+  return splice(text, from, caret, '', 'deleteContentBackward');
+}
+
+function columns(indent: string) {
+  let n = 0;
+  for (const ch of indent) n += ch === '\t' ? 4 - n % 4 : 1;
+  return n;
+}
+
+// Indent selected lines as one group. Its destination is the preceding
+// sibling's content column, or the enclosing item's marker column on outdent.
+function indentWidth(lines: string[], first: RegExpExecArray, dedent: boolean) {
+  const depth = columns(first[1]);
+  const contentWidth = (m: RegExpExecArray) => {
+    const afterMarker = columns(m[1] + m[2]);
+    const padding = columns(m[1] + m[2] + m[5]) - afterMarker;
+    return m[2].length + (padding > 4 ? 1 : padding);
+  };
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (!line.trim()) continue;
+    const prior = listPrefix.exec(line);
+    const level = columns(line.match(/^[ \t]*/)![0]);
+    if (level > depth || (!prior && level > 0 && dedent)) continue;
+    if (prior && level === depth && !dedent) return contentWidth(prior);
+    if (prior && level < depth && dedent) return depth - level;
+    if (prior && level < depth && first[3] && first[6] === undefined) {
+      return Math.max(contentWidth(first), level + contentWidth(prior) - depth);
+    }
+    if (!prior || level < depth) break;
+  }
+  return contentWidth(first);
+}
+
+// Discard completed subtrees as the selection moves forward. Keep the nearest
+// sibling or parent available for the next line, including lines just edited.
+function precedingListItem(lines: string[], depth: number) {
+  while (lines.length) {
+    const line = lines[lines.length - 1];
+    const marker = listPrefix.exec(line);
+    if (marker && columns(marker[1]) <= depth) return marker;
+    lines.pop();
+    if (!marker && line.trim()) {
+      depth = Math.min(depth, columns(line.match(/^[ \t]*/)![0]) - 1);
+      if (depth < 0) {
+        lines.length = 0;
+        break;
+      }
+    }
+  }
+  return null;
+}
+
 export function indentList(text: string, selection: Selection, dedent = false): EditorCommand | null {
   const from = lineStart(text, selection.start);
   let last = Math.max(selection.start, selection.end - 1);
   if (text[last] === '\n' && text[last - 1] === '\r') last--;
   const to = lineEnd(text, last);
   const lines = text.slice(from, to).split(/(\r\n|[\r\n])/);
-  if (touchesFence(text, from, last)) return null;
+  const first = listPrefix.exec(lines[0]);
+  if (!first || touchesFence(text, from, last)) return null;
+  const preceding = text.slice(0, from).split(/\r\n|[\r\n]/);
+  const width = indentWidth(preceding, first, dedent);
   let at = from, start = selection.start, end = selection.end;
-  const adjust = (point: number, removed: number, added: number) =>
-    point < at ? 0 : added - Math.min(removed, point - at);
   for (let i = 0; i < lines.length; i += 2) {
     const line = lines[i];
-    if (!listPrefix.test(line)) return null;
-    const removed = dedent ? (/^(?: {1,2}|\t)/.exec(line)?.[0].length ?? 0) : 0;
-    const added = dedent ? '' : '  ';
-    start += adjust(selection.start, removed, added.length);
-    end += adjust(selection.end, removed, added.length);
-    lines[i] = added + line.slice(removed);
+    const marker = listPrefix.exec(line);
+    if (!marker) return null;
+    const indent = marker[1];
+    const target = Math.max(0, columns(indent) - width);
+    let keep = indent.length;
+    if (dedent) {
+      let col = 0;
+      keep = 0;
+      for (const ch of indent) {
+        col += ch === '\t' ? 4 - col % 4 : 1;
+        if (col > target) break;
+        keep++;
+      }
+    }
+    const added = dedent ? '' : ' '.repeat(width);
+    const newIndent = indent.slice(0, keep) + added;
+    const depth = columns(newIndent);
+    const prior = precedingListItem(preceding, depth);
+    const digits = marker[3] ?? '';
+    let number = digits;
+    if (digits && marker[6] === undefined && prior) {
+      const priorDepth = columns(prior[1]);
+      if (!dedent && priorDepth < depth) number = '1';
+      if (dedent && keep < indent.length && priorDepth === depth && prior[3]) number = String(Number(prior[3]) + 1);
+    }
+    const adjust = (point: number) => {
+      if (point < at + keep) return 0;
+      const offset = point - at - indent.length;
+      if (offset < 0) return added.length - (point - at - keep);
+      const digitDelta = offset >= digits.length ? number.length - digits.length : Math.min(0, number.length - offset);
+      return newIndent.length - indent.length + digitDelta;
+    };
+    start += adjust(selection.start);
+    end += adjust(selection.end);
+    lines[i] = newIndent + number + line.slice(indent.length + digits.length);
+    preceding.push(lines[i]);
     at += line.length + (lines[i + 1]?.length ?? 0);
   }
   const replacement = lines.join('');
   if (replacement === text.slice(from, to)) return null;
   return splice(text, from, to, replacement, dedent ? 'formatOutdent' : 'formatIndent', start, end, selection.direction);
+}
+
+export function blockPaste(text: string, selection: Selection, clipboard: string): string | null {
+  if (!/[\r\n]/.test(clipboard)) return null;
+  const pasted = clipboard.replace(/\r\n?/g, '\n');
+  const blocks = marked.lexer(pasted).filter(t => t.type !== 'space');
+  if (!blocks.some(t => !['paragraph', 'text'].includes(t.type)) ||
+      (blocks.length === 1 && !(blocks[0].type === 'list' && blocks[0].items.length > 1)) ||
+      touchesFence(text, selection.start, selection.end)) return null;
+  const before = text.slice(0, selection.start), after = text.slice(selection.end);
+  const lineBreaks = (s: string) => s.replace(/\r\n/g, '\n').length;
+  const padding = (a: number, b: number) => '\n'.repeat(Math.max(0, 2 - a - b));
+  const left = before && padding(lineBreaks(before.match(/[\r\n]*$/)![0]), pasted.match(/^\n*/)![0].length);
+  const right = after && padding(pasted.match(/\n*$/)![0].length, lineBreaks(after.match(/^[\r\n]*/)![0]));
+  return left + pasted + right;
 }
 
 export type InlineFormat = '**' | '*' | '`' | '~~';
