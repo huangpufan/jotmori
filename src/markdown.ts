@@ -9,7 +9,7 @@ import { CaretGeometry } from './editor/caret-geometry';
 import { paintMatches, revealRange, validRange } from './editor/find-view';
 export type { MarkdownEditorLabels, EditorCommand } from './editor/types';
 import type { Selection } from './history';
-import { editingHandlers } from './editor/ergonomics';
+import { editingHandlers, smartEnter } from './editor/ergonomics';
 import { FindReplaceController, type FindMatch, type FindOptions } from './editor/find-replace';
 import { FindHighlights } from './editor/find-highlights';
 import './editor/chrome.css';
@@ -91,6 +91,12 @@ export class MarkdownEditor {
     });
     this.observer.observe(this.preview);
     input.addEventListener('input', event => {
+      const type = (event as InputEvent).inputType;
+      if (type === 'insertLineBreak' || type === 'insertParagraph') {
+        const prefix = this.tree.fences.get(input.parentElement!)?.continuation;
+        const at = input.selectionStart;
+        if (prefix && input.value[at - 1] === '\n') input.setRangeText(prefix, at, at, 'end');
+      }
       this.field.sync();
       if (!this.composing && !(event as InputEvent).isComposing) this.materializeBreak();
       this.caret.resize();
@@ -121,7 +127,23 @@ export class MarkdownEditor {
       });
     }, { signal });
     const keys = editingHandlers(actions, this.tree, this.bridge, this.field, this.caret);
-    input.addEventListener('keydown', keys.fieldKey, { signal });
+    input.addEventListener('keydown', e => {
+      keys.fieldKey(e);
+      // Marked may trim the trailing padding from an empty list marker,
+      // leaving the editable caret inside the marker rather than after it.
+      if (e.defaultPrevented || e.key !== 'Enter' || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey ||
+          e.isComposing || this.composing || input.readOnly || input.disabled || this.mode !== 'local' ||
+          !input.closest('li') || input.selectionStart !== input.selectionEnd || !/^(?:\[[ xX]\])?$/.test(input.value)) return;
+      const padding = /^[ \t]+(?=[\r\n]|$)/.exec(this.suffix);
+      if (!padding) return;
+      const text = this.text;
+      const end = text.length - this.suffix.length + padding[0].length;
+      const exit = smartEnter(text, { start: end, end, direction: 'none' });
+      if (exit && exit.text.length < text.length) {
+        e.preventDefault();
+        this.applyCommand(exit, exit.inputType, true, true);
+      }
+    }, { signal });
     input.addEventListener('paste', keys.fieldPaste, { signal });
     this.preview.addEventListener('paste', keys.previewPaste, { signal });
     this.preview.addEventListener('dragstart', e => e.preventDefault(), { signal });
@@ -132,7 +154,41 @@ export class MarkdownEditor {
     this.preview.addEventListener('pointercancel', pointer.pointerCancel, { signal });
     this.preview.addEventListener('click', pointer.click, { signal });
     this.preview.addEventListener('cut', keys.previewCut, { signal });
-    this.preview.addEventListener('keydown', keys.previewKey, { signal, capture: true });
+    const beginReadingIME = (target: EventTarget | null) => {
+      if (this.mode !== 'reading' || input.readOnly || input.disabled || !(target instanceof Element) || target.closest('button')) return false;
+      const range = this.bridge.renderedSelection() ?? this.bridge.keyboardSelection(target, this.selection, this.text.length);
+      window.getSelection()?.removeAllRanges();
+      this.resumeAt(range);
+      return true;
+    };
+    this.preview.addEventListener('keydown', e => {
+      if ((e.isComposing || e.key === 'Process' || e.key === 'Unidentified') && beginReadingIME(e.target)) return;
+      keys.previewKey(e);
+    }, { signal, capture: true });
+    // Some IMEs start on the reading surface without a preceding keydown.
+    // Forward the composition boundary to the field that owns undo and save.
+    this.preview.addEventListener('compositionstart', e => {
+      const target = e.target;
+      if (!(target instanceof Element) || target === input || !beginReadingIME(target)) return;
+      const before = this.field.fieldSource(), selection = this.getSelection();
+      const base = this.prefix.length;
+      const finish = (event: Event) => {
+        if (event.target !== target) return;
+        const data = (event as CompositionEvent).data;
+        const end = selection.end + this.field.fieldSource().length - before.length;
+        if (data) this.applyFieldEdit({ ...selection, end }, data, 'insertCompositionText');
+        else {
+          this.field.setField(before, this.prefix + before + this.suffix, base);
+          this.field.selectField(selection.start - base, selection.end - base, selection.direction);
+        }
+        input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data }));
+      };
+      // The IME can finish on either the original (even detached) node or
+      // the now-focused native field. Only the completing target commits.
+      target.addEventListener('compositionend', finish, { signal });
+      input.addEventListener('compositionend', () => target.removeEventListener('compositionend', finish), { once: true, signal });
+      input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: e.data }));
+    }, { signal });
   }
   private materializeBreak() {
     if (!this.input.value) return;
@@ -141,7 +197,8 @@ export class MarkdownEditor {
       this.appendBreak = false;
     }
     if (this.emptyFence) {
-      this.suffix = this.field.newline + this.suffix;
+      const lineStart = Math.max(this.prefix.lastIndexOf('\n'), this.prefix.lastIndexOf('\r')) + 1;
+      this.suffix = this.field.newline + this.prefix.slice(lineStart) + this.suffix;
       this.emptyFence = false;
     }
   }
@@ -190,7 +247,7 @@ export class MarkdownEditor {
     this.appendBreak = false;
     this.tree.styleField(local, block);
     this.prefix = text.slice(0, start); this.suffix = text.slice(end); this.field.setField(text.slice(start, end), text, start);
-    this.emptyFence = block?.tagName === 'CODE' && start === end && /^ {0,3}(?:`{3,}|~{3,})[ \t]*(?:\r\n|[\r\n]|$)/.test(this.suffix);
+    this.emptyFence = !!block && !!this.tree.fences.get(block)?.empty;
     this.changeMode(local ? 'local' : start === 0 && end === text.length ? 'source' : 'insertion'); this.input.hidden = false;
     this.tree.mountField(start, end, local, block);
     if (takeFocus) this.input.focus({ preventScroll: true });
@@ -241,6 +298,7 @@ export class MarkdownEditor {
     if (!this.input.dispatchEvent(new InputEvent('beforeinput', { ...init, cancelable: true }))) return false;
     const { text, selection } = next;
     const left = this.prefix.length, right = text.length - this.suffix.length;
+    const removedLocalPrefix = fromKeyboard && this.mode === 'local' && !text.startsWith(this.prefix);
     if (!this.editing) {
       const hadFocus = this.preview.contains(document.activeElement);
       this.sourceText = text; this.selection = selection;
@@ -256,7 +314,7 @@ export class MarkdownEditor {
     this.applyingCommand = true;
     try { this.input.dispatchEvent(new InputEvent('input', init)); }
     finally { this.applyingCommand = false; }
-    if (next.reparse ?? defaultReparse) this.resumeAt(selection);
+    if (removedLocalPrefix || (next.reparse ?? defaultReparse)) this.resumeAt(selection);
     return true;
   }
 
@@ -321,6 +379,8 @@ export class MarkdownEditor {
       this.activateLeaf(leaf, selection.start - this.ranges.get(leaf)!.start, takeFocus);
     } else if (selection.start === selection.end) {
       this.edit(selection.start, selection.end, 0, undefined, takeFocus);
+      // Removing the last marker resumes at an insertion point in an empty note.
+      if (!this.sourceText) this.changeMode('insertion');
     } else {
       this.edit(0, this.text.length, 0, undefined, takeFocus);
     }

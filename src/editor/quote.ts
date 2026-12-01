@@ -125,6 +125,22 @@ export function containerOffsets(raw: string, body: string, prefix: (line: strin
   return offsets;
 }
 
+// The parser strips outer containers before lexing a fence. Recover their
+// continuation spelling from the physical opening line, including fence indent.
+export function fenceContinuation(source: string, body: number, delimiter: string) {
+  const lineStart = (at: number) => {
+    while (at > 0 && source[at - 1] !== '\n' && source[at - 1] !== '\r') at--;
+    return at;
+  };
+  const row = lineStart(body);
+  if (!row) return '';
+  const end = row - (source.slice(row - 2, row) === '\r\n' ? 2 : 1);
+  const opening = source.slice(lineStart(end), end);
+  const fence = opening.indexOf(delimiter);
+  return opening.slice(0, Math.max(0, fence))
+    .replace(/(?:[-+*]|\d+[.)])(?=[ \t])/g, marker => ' '.repeat(marker.length));
+}
+
 // Consume raw siblings too. A later Markdown paragraph/heading can have the
 // same tag name as an earlier raw HTML child in this container.
 export function consumeRawBlock(children: HTMLElement[], html: string) {

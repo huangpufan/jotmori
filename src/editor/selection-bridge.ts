@@ -116,7 +116,8 @@ export class SelectionBridge {
     const start = position(first, range.startContainer, range.startOffset, false);
     const end = position(last, range.endContainer, range.endOffset, true);
     if (end <= start) return;
-    return { start, end, direction: 'none' };
+    const backward = selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset;
+    return { start, end, direction: backward ? 'backward' : 'forward' };
   }
   private offsetRuns(leaf: HTMLElement) {
     return offsetRuns(leaf, this.tree.ranges.get(leaf)!.source, this.tree.links);

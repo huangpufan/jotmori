@@ -89,7 +89,13 @@ export class CaretGeometry {
     for (let i = current + (down ? 1 : -1); i >= 0 && i < leaves.length; i += down ? 1 : -1) {
       const leaf = leaves[i];
       if (leaf.classList.contains('markdown-blank-line')) continue;
-      this.editor.activateLeaf(leaf, Math.min(caret, this.tree.ranges.get(leaf)!.source.length));
+      const column = caret - (value.slice(0, caret).lastIndexOf('\n') + 1);
+      const { source } = this.tree.ranges.get(leaf)!;
+      const lastBreak = Math.max(source.lastIndexOf('\n'), source.lastIndexOf('\r'));
+      const lineStart = down ? 0 : lastBreak + 1;
+      const firstBreak = source.search(/[\r\n]/);
+      const lineEnd = down && firstBreak >= 0 ? firstBreak : source.length;
+      this.editor.activateLeaf(leaf, Math.min(lineStart + column, lineEnd));
       this.revealClickedCaret(down ? this.tree.preview.getBoundingClientRect().bottom : this.tree.preview.getBoundingClientRect().top);
       this.tree.input.scrollIntoView({ block: 'nearest' });
       return true;

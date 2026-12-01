@@ -133,3 +133,112 @@ for (const key of ['Process', 'Unidentified']) {
     await saved(page, recall.replace('abc', 'ab中c'), revision + 1);
   });
 }
+
+test('typing at offset zero keeps the heading visible until save and reload', async ({ page }) => {
+  const revision = await reopen(page, '# Title');
+  await page.keyboard.press('x');
+  await expect(page.getByRole('heading', { name: 'Title' })).toBeVisible();
+  await expect(page.locator('#editor')).toHaveValue('x');
+  await saved(page, 'x# Title', revision + 1);
+  await page.reload();
+  await expect(page.locator('#editor')).toHaveValue('x# Title');
+  expect((await stored(page)).content).toBe('x# Title');
+});
+
+for (const [container, before, prefix] of [
+  ['quote', '', '> '], ['list', '- a\r\n\r\n', '  '],
+]) {
+  test(`typing in an empty ${container} fence keeps its closing delimiter nested`, async ({ page }) => {
+    const opening = before + prefix + '```ts\r\n';
+    const closing = prefix + '```';
+    const revision = await reopen(page, opening + closing);
+    await page.locator('pre code').click();
+    await page.keyboard.insertText('x');
+    await saved(page, opening + prefix + 'x\r\n' + closing, revision + 1);
+    await page.reload();
+    await expect(page.locator((container === 'quote' ? 'blockquote' : 'li') + ' pre code')).toHaveText('x');
+  });
+}
+
+for (const [name, before, prefix] of [
+  ['quoted', '', '> '], ['list', '- parent\n\n', '  '], ['indented', '', '  '],
+]) {
+  test(`${name} fence copies only code before and during local editing`, async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    const content = before + ['```js', 'a', '  b', '```'].map(line => prefix + line).join('\n');
+    await reopen(page, content);
+    const copy = page.locator('.code-copy');
+    await copy.click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('a\n  b');
+    await page.locator('pre code').click();
+    await page.locator('#editor').evaluate((el: HTMLTextAreaElement) => {
+      const afterA = el.value.indexOf('a') + 1;
+      el.setSelectionRange(afterA, afterA);
+    });
+    await page.keyboard.press('Enter');
+    await page.keyboard.insertText('x');
+    await copy.click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('a\nx\n  b');
+    await expect.poll(async () => (await stored(page)).content).toBe(content.replace(prefix + 'a\n', prefix + 'a\n' + prefix + 'x\n'));
+  });
+}
+
+for (const marker of ['- ', '- [ ] ', '1. ', '> ']) {
+  test(`Enter exits the emptied ${marker} item with the surrounding note visible`, async ({ page }) => {
+    await reopen(page, '# Keep\n\n' + marker + 'body');
+    await page.getByText('body', { exact: true }).click();
+    await page.locator('#editor').fill('');
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('heading', { name: 'Keep' })).toBeVisible();
+    await expect(page.locator('#editor')).toBeFocused();
+    await page.keyboard.insertText('next');
+    await expect.poll(async () => (await stored(page)).content).toBe('# Keep\n\nnext');
+  });
+}
+
+for (const key of ['Process', 'Unidentified']) {
+  test(`reading selection receives one IME commit via ${key}`, async ({ page, context }) => {
+    const original = '# Keep\r\n\r\n甲乙丙丁';
+    const revision = await reopen(page, original);
+    await page.locator('p').filter({ hasText: '甲乙丙丁' }).evaluate((el, key) => {
+      window.getSelection()!.setBaseAndExtent(el.firstChild!, 3, el.firstChild!, 1);
+      el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    }, key);
+    await expect(page.locator('#editor')).toBeFocused();
+    const ime = await context.newCDPSession(page);
+    await ime.send('Input.imeSetComposition', { text: 'zhong', selectionStart: 5, selectionEnd: 5 });
+    await ime.send('Input.insertText', { text: '中' });
+    await saved(page, original.replace('乙丙', '中'), revision + 1);
+    await page.keyboard.press('Control+z');
+    await saved(page, original, revision + 2);
+  });
+}
+
+for (const newline of ['\n', '\r\n']) {
+  test(`vertical arrows preserve the column between multiline leaves with ${JSON.stringify(newline)}`, async ({ page }) => {
+    const original = ['```', 'first', 'last', '```', '', 'abcdef', 'tail'].join(newline);
+    await reopen(page, original);
+    await page.locator('pre code').click();
+    const field = page.locator('#editor');
+    await field.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(el.value.length, el.value.length));
+    await field.press('ArrowDown');
+    await expect(field).toHaveValue('abcdef\ntail');
+    expect(await field.evaluate((el: HTMLTextAreaElement) => el.selectionStart)).toBe(4);
+    await field.press('ArrowUp');
+    await expect(field).toHaveValue('first\nlast');
+    await page.keyboard.insertText('X');
+    await expect.poll(async () => (await stored(page)).content).toBe(original.replace('last', 'lastX'));
+  });
+}
+
+test('composition starting on the reading selection commits through the save boundary', async ({ page }) => {
+  const revision = await reopen(page, '# Keep\n\nabcde');
+  await page.locator('p').filter({ hasText: 'abcde' }).evaluate(el => {
+    window.getSelection()!.setBaseAndExtent(el.firstChild!, 1, el.firstChild!, 4);
+    el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '中' }));
+  });
+  await saved(page, '# Keep\n\na中e', revision + 1);
+  await page.keyboard.press('Control+z');
+  await saved(page, '# Keep\n\nabcde', revision + 2);
+});

@@ -1,7 +1,8 @@
 import { marked, type Token, type Tokens, type TokensList, type Links } from 'marked';
 import { icon } from '../icons';
+import { safeMarkedLexer } from './safe-marked';
 import { sourceMap } from './offsets';
-import { blankLine, blockSelectors, consumeRawBlock, containerOffsets, markChildBlock, markInlineLines, markQuote } from './quote';
+import { blankLine, blockSelectors, consumeRawBlock, containerOffsets, fenceContinuation, markChildBlock, markInlineLines, markQuote } from './quote';
 import { openHTMLContext, sanitizedHTML } from './html';
 import type { MarkdownEditorLabels, Mark, RenderBlock, SourceRange } from './types';
 
@@ -12,11 +13,13 @@ export class RenderTree {
   readonly taskMarkers = new WeakMap<HTMLInputElement, number>();
   get links() { return this.registry.links; }
   text = '';
+  private blockOffsets = new WeakMap<Token, { start: number; end: number }>();
+  readonly fences = new WeakMap<HTMLElement, { continuation: string; empty: boolean }>();
   private copyLabels = new WeakMap<HTMLButtonElement, CopyLabel>();
   private copyTimers = new Set<ReturnType<typeof setTimeout>>();
 
   constructor(readonly input: HTMLTextAreaElement, readonly preview: HTMLElement,
-    private registry: { ranges: WeakMap<HTMLElement, SourceRange>; links: Links },
+    private registry: { readonly text: string; ranges: WeakMap<HTMLElement, SourceRange>; links: Links },
     private labels: MarkdownEditorLabels, private signal: AbortSignal) {}
 
   resolveEditBlock(start: number, end: number, caret: number, target: HTMLElement | undefined, rerender?: () => void) {
@@ -68,6 +71,7 @@ export class RenderTree {
 
   mountField(start: number, end: number, local: boolean, block?: HTMLElement) {
     if (local && block) block.replaceChildren(this.input);
+    else if (block && start === end) block.before(this.input);
     else if (block) block.replaceWith(this.input);
     else {
       const next = [...this.preview.querySelectorAll<HTMLElement>('.markdown-block')].find(el => Number(el.dataset.start) > start);
@@ -99,7 +103,26 @@ export class RenderTree {
   leaves(container: HTMLElement) {
     return [...container.querySelectorAll<HTMLElement>('.markdown-leaf')].filter(el => this.ranges.has(el));
   }
-  private addCodeCopy(code: HTMLElement, text: string, continuationIndent = 0) {
+  private codePayload(code: HTMLElement, token: Tokens.Code, root: Token) {
+    if (!code.contains(this.input)) return token.text;
+    if (!this.input.value) return '';
+    const currentText = this.registry.text;
+    if (currentText === this.text) return token.text;
+    const { start, end } = this.blockOffsets.get(root)!;
+    const block = currentText.slice(start, end + currentText.length - this.text.length);
+    // Only this leaf has changed. Code tokens before its opening fence keep
+    // their ordinal, including code inside nested lists and blockquotes.
+    const codeTokens = (tokens: Token[] | null) => {
+      const result: Tokens.Code[] = [];
+      if (tokens) marked.walkTokens(tokens, t => { if (t.type === 'code') result.push(t as Tokens.Code); });
+      return result;
+    };
+    const index = codeTokens([root]).indexOf(token);
+    const current = codeTokens(safeMarkedLexer(block))[index];
+    if (!current) throw new Error('Edited code block is unavailable');
+    return current.text;
+  }
+  private addCodeCopy(code: HTMLElement, token: Tokens.Code, root: Token) {
     const pre = code.parentElement!;
     const language = [...code.classList].find(c => c.startsWith('language-'))?.slice(9);
     const button = document.createElement('button');
@@ -117,9 +140,8 @@ export class RenderTree {
       if (this.signal.aborted) return;
       event.stopPropagation();
       clearTimeout(timer); this.copyTimers.delete(timer); button.disabled = true;
-      const value = code.contains(this.input) ? this.input.value.split('\n').map((line, index) => index ? line.replace(new RegExp(`^[ \t]{0,${continuationIndent}}`), '') : line).join('\n') : text;
       try {
-        await navigator.clipboard.writeText(value);
+        await navigator.clipboard.writeText(this.codePayload(code, token, root));
         if (this.signal.aborted) return;
         feedback('copiedCode', 'check', true);
         timer = setTimeout(() => {
@@ -170,10 +192,10 @@ export class RenderTree {
     collect(owner);
     return blocks;
   }
-  private prepareLeaves(block: HTMLElement, token: Token, mark: Mark) {
+  private prepareLeaves(block: HTMLElement, token: Token, mark: Mark, root = token) {
     const { raw, type } = token;
     const markChild = (wrapper: HTMLElement, child: Token, childMark: Mark) =>
-      this.prepareLeaves(wrapper, child, childMark);
+      this.prepareLeaves(wrapper, child, childMark, root);
     if (type === 'list') {
       const list = token as Tokens.List;
       const owners = block.querySelector('ol,ul')?.children;
@@ -265,14 +287,14 @@ export class RenderTree {
         const indent = raw.match(/^(?: {4}| {0,3}\t)/)?.[0].length ?? 0;
         const start = fence?.[0].length ?? indent;
         let end = raw.replace(/\n+$/, '').length;
-        if (fence) {
-          const closing = new RegExp('\\n {0,3}' + fence[1][0] + '{' + fence[1].length + ',}[ \\t]*\\n*$').exec(raw);
-          if (closing) end = closing.index;
-        }
+        const closing = fence && new RegExp('\\n {0,3}' + fence[1][0] + '{' + fence[1].length + ',}[ \\t]*\\n*$').exec(raw);
+        if (closing) end = closing.index;
         mark(code, start, Math.max(start, end));
-        const absolute = this.ranges.get(code)!.start;
-        const before = this.text.slice(0, absolute).match(/(?:^|[\r\n])([ \t]*)$/);
-        this.addCodeCopy(code, (token as Tokens.Code).text, before?.[1].length ?? indent);
+        if (fence) {
+          const continuation = fenceContinuation(this.text, this.ranges.get(code)!.start, fence[1]);
+          this.fences.set(code, { continuation, empty: !!closing && closing.index < start });
+        }
+        this.addCodeCopy(code, token as Tokens.Code, root);
       }
     } else if (type === 'paragraph' || type === 'text') {
       const paragraph = block.querySelector<HTMLElement>('p');
@@ -406,6 +428,7 @@ export class RenderTree {
         });
       }
       const tokenMark: Mark = (el, from, to) => mark(el, start + from, start + to);
+      this.blockOffsets.set(token, { start: original(start), end: original(normalizedStart) });
       this.prepareLeaves(block, token, tokenMark);
       contexts?.push({ block, token, html, mark: tokenMark, start, end: normalizedStart });
       this.preview.append(block);
