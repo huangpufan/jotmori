@@ -53,6 +53,12 @@ pub fn restore_version_as_new_note(
         )
         .map_err(err)?;
     let note = new_note(&tx, &content, "restore_as_new")?;
+    tx.execute(
+        "INSERT INTO settings(key,value) VALUES('active_id',?1)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [&note.id],
+    )
+    .map_err(err)?;
     tx.commit().map_err(err)?;
     Ok(note)
 }
@@ -141,7 +147,8 @@ pub fn vacuum_database(
     available_disk_bytes: Option<u64>,
 ) -> Result<VacuumReport> {
     let db_bytes = fs::metadata(db_path).map_err(err)?.len();
-    let required = db_bytes.saturating_mul(22) / 10 + 4 * 1024 * 1024;
+    let before_bytes = db_bytes.saturating_add(size_if_present(&suffix(db_path, "-wal"))?);
+    let required = before_bytes.saturating_mul(22) / 10 + 4 * 1024 * 1024;
     let available = match available_disk_bytes {
         Some(n) => n,
         None => free_space(db_path)?,
@@ -151,7 +158,6 @@ pub fn vacuum_database(
             "磁盘空间不足：需要 {required} 字节，可用 {available} 字节"
         ));
     }
-    let before_bytes = db_bytes.saturating_add(size_if_present(&suffix(db_path, "-wal"))?);
     let checkpoint = |conn: &Connection| -> Result<()> {
         let busy: i64 = scalar(conn, "PRAGMA wal_checkpoint(TRUNCATE)")?;
         if busy != 0 {
@@ -161,7 +167,10 @@ pub fn vacuum_database(
     };
     checkpoint(conn)?;
     conn.execute_batch("VACUUM").map_err(err)?;
-    checkpoint(conn)?;
+    // VACUUM has committed. A new reader can now legitimately pin the compacted WAL.
+    if checkpoint(conn).is_err() {
+        let _ = scalar::<i64>(conn, "PRAGMA wal_checkpoint(PASSIVE)");
+    }
     let after_bytes = fs::metadata(db_path)
         .map_err(err)?
         .len()

@@ -7,6 +7,9 @@ mod hygiene;
 mod import;
 
 pub use atomic_fs::ExistingFile;
+pub(crate) use atomic_fs::Temp;
+#[cfg(windows)]
+pub use atomic_fs::windows_name_eq;
 pub use backup::{
     hot_backup, hot_backup_with_policy, restore_backup_to_dir, BackupReport, RestoreReport,
 };

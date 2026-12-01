@@ -18,9 +18,10 @@ pub enum ExistingFile {
 }
 
 // Exclusive creation keeps concurrent publishers from unlinking one another's work.
-pub(super) struct Temp(pub(super) PathBuf);
+pub(crate) struct Temp(pub(crate) PathBuf);
 impl Temp {
-    pub(super) fn create(path: PathBuf) -> Result<(Self, File)> {
+    pub(crate) fn create(target: &Path) -> Result<(Self, File)> {
+        let path = target.with_file_name(format!(".jotmori-{}.tmp", uuid::Uuid::new_v4()));
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent).map_err(err)?;
         }
@@ -31,19 +32,31 @@ impl Temp {
             .map_err(err)?;
         Ok((Self(path), f))
     }
-    pub(super) fn publish(mut self, target: &Path, existing: ExistingFile) -> Result<()> {
+    pub(crate) fn publish(self, target: &Path, existing: ExistingFile) -> Result<()> {
         if let ExistingFile::Refuse = existing {
             return publish_new(self, target);
         }
         fs::rename(&self.0, target).map_err(err)?;
-        // A new publisher can immediately reuse this name.
-        self.0.clear();
+        self.after_rename();
         Ok(())
+    }
+
+    fn remove_sidecars(&self) {
+        for ext in ["-wal", "-shm", "-journal"] {
+            let _ = fs::remove_file(suffix(&self.0, ext));
+        }
+    }
+
+    fn after_rename(mut self) {
+        self.remove_sidecars();
+        // The former staging name is now available to another owner.
+        self.0.clear();
     }
 }
 impl Drop for Temp {
     fn drop(&mut self) {
         if !self.0.as_os_str().is_empty() {
+            self.remove_sidecars();
             let _ = fs::remove_file(&self.0);
         }
     }
@@ -51,7 +64,7 @@ impl Drop for Temp {
 
 // The destination can become occupied during verification. Publish without replacing a new owner.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-pub(super) fn publish_new(mut temp: Temp, target: &Path) -> Result<()> {
+pub(super) fn publish_new(temp: Temp, target: &Path) -> Result<()> {
     use std::{
         ffi::{c_char, c_int, c_uint, CString},
         os::unix::ffi::OsStrExt,
@@ -82,12 +95,12 @@ pub(super) fn publish_new(mut temp: Temp, target: &Path) -> Result<()> {
     {
         return Err(err(io::Error::last_os_error()));
     }
-    temp.0.clear();
+    temp.after_rename();
     Ok(())
 }
 
 #[cfg(windows)]
-pub(super) fn publish_new(mut temp: Temp, target: &Path) -> Result<()> {
+pub(super) fn publish_new(temp: Temp, target: &Path) -> Result<()> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -106,7 +119,7 @@ pub(super) fn publish_new(mut temp: Temp, target: &Path) -> Result<()> {
     if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } == 0 {
         return Err(err(io::Error::last_os_error()));
     }
-    temp.0.clear();
+    temp.after_rename();
     Ok(())
 }
 
@@ -140,25 +153,83 @@ pub(super) fn no_sidecars(path: &Path) -> Result<()> {
     }
     Ok(())
 }
-// Resolve the parent even when the destination does not yet exist (e.g. a future WAL file).
+/// Windows compares filesystem names ordinally, including non-ASCII UTF-16 names.
+#[cfg(windows)]
+pub fn windows_name_eq(left: &std::ffi::OsStr, right: &std::ffi::OsStr) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CompareStringOrdinal(
+            left: *const u16,
+            left_len: i32,
+            right: *const u16,
+            right_len: i32,
+            ignore_case: i32,
+        ) -> i32;
+    }
+    let left: Vec<_> = left.encode_wide().collect();
+    let right: Vec<_> = right.encode_wide().collect();
+    // SAFETY: both UTF-16 slices outlive the call. Windows paths fit in i32.
+    unsafe {
+        CompareStringOrdinal(
+            left.as_ptr(),
+            left.len() as i32,
+            right.as_ptr(),
+            right.len() as i32,
+            1,
+        ) == 2 // CSTR_EQUAL
+    }
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        windows_name_eq(left.as_os_str(), right.as_os_str())
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
+}
+
+// Resolve existing aliases before predicting the names of missing descendants.
+// Directory creation belongs to Temp::create, after every collision check.
 pub(super) fn protect_source(src: &Path, dest: &Path) -> Result<()> {
     let source = fs::canonicalize(src).map_err(err)?;
     let name = dest.file_name().ok_or("无效的目标文件名")?;
-    let parent = dest
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    fs::create_dir_all(parent).map_err(err)?;
-    let target = if dest.try_exists().map_err(err)? {
-        fs::canonicalize(dest).map_err(err)?
-    } else {
-        fs::canonicalize(parent).map_err(err)?.join(name)
+    fn parent(path: &Path) -> &Path {
+        path.parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+    }
+    let mut ancestor = parent(dest);
+    let mut missing = Vec::new();
+    let mut target = loop {
+        match fs::canonicalize(ancestor) {
+            Ok(dir) => break dir,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                missing.push(ancestor.file_name().ok_or("无效的目标目录")?);
+                ancestor = parent(ancestor);
+            }
+            Err(e) => return Err(err(e)),
+        }
     };
-    if ["", "-wal", "-shm", "-journal"]
-        .iter()
-        .any(|ext| suffix(&source, ext) == target)
-    {
-        return Err("目标与源数据库冲突".into());
+    target.extend(missing.into_iter().rev());
+    target.push(name);
+    let canonical = if dest.try_exists().map_err(err)? {
+        Some(fs::canonicalize(dest).map_err(err)?)
+    } else {
+        None
+    };
+    for ext in ["", "-wal", "-shm", "-journal"] {
+        let protected = suffix(&source, ext);
+        if target
+            .ancestors()
+            .chain(canonical.as_deref())
+            .any(|p| same_path(&protected, p))
+        {
+            return Err("目标与源数据库冲突".into());
+        }
     }
     Ok(())
 }
@@ -275,4 +346,30 @@ pub(super) fn free_space(path: &Path) -> Result<u64> {
         return Err(err(io::Error::last_os_error()));
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropping_staging_removes_all_sqlite_sidecars() {
+        let dir = tempfile::tempdir().unwrap();
+        let (temp, file) = Temp::create(&dir.path().join("out")).unwrap();
+        drop(file);
+        for ext in ["-wal", "-shm", "-journal"] {
+            fs::write(suffix(&temp.0, ext), b"staged").unwrap();
+        }
+        drop(temp);
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn protects_future_wal_with_different_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("notes.db");
+        fs::write(&src, b"live").unwrap();
+        assert!(protect_source(&src, &dir.path().join("NOTES.DB-WAL")).is_err());
+    }
 }

@@ -1,9 +1,10 @@
+use crate::maintenance::{ExistingFile, Temp};
 use crate::store::{compute_title_and_preview, db_error, Result, Store};
 use rusqlite::{
     backup::{Backup, StepResult},
     params, Connection, TransactionBehavior,
 };
-use std::{fs, io::ErrorKind, path::Path};
+use std::path::Path;
 
 const NEWER_SCHEMA: &str = "数据由更高版本的随手记创建，请使用较新版本打开";
 
@@ -130,15 +131,15 @@ fn rollback_backup(path: &Path) -> Result<()> {
             return Ok(());
         }
     }
-    let temp = path.with_added_extension("v1.bak.tmp");
-    // A previous interrupted copy is never promoted or reused.
-    match fs::remove_file(&temp) {
-        Ok(()) => (),
-        Err(e) if e.kind() == ErrorKind::NotFound => (),
-        Err(e) => return Err(e.to_string()),
+    // A legacy staging file can be left by an interrupted migration. A directory
+    // in that reserved slot was never created by the migrator and still signals a layout error.
+    if backup.with_added_extension("tmp").is_dir() {
+        return Err("旧迁移暂存路径为目录".into());
     }
+    let (temp, file) = Temp::create(&backup)?;
+    drop(file);
     let source = Store::open_readonly(path)?;
-    let mut dest = Connection::open(&temp).map_err(db_error)?;
+    let mut dest = Connection::open(&temp.0).map_err(db_error)?;
     let step = Backup::new(&source, &mut dest)
         .map_err(db_error)?
         .step(-1)
@@ -151,7 +152,7 @@ fn rollback_backup(path: &Path) -> Result<()> {
         .map_err(db_error)?;
     verify_backup(&dest)?;
     dest.close().map_err(|(_, e)| db_error(e))?;
-    fs::rename(&temp, &backup).map_err(|e| e.to_string())
+    temp.publish(&backup, ExistingFile::Replace)
 }
 
 fn verify_backup(conn: &Connection) -> Result<()> {

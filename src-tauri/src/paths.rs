@@ -16,22 +16,58 @@ pub(super) fn timestamp_suffix() -> String {
     format!("{ms}-{seq}")
 }
 
+// Strip whole components, preserving the untrusted remainder for validation.
+// A canonical Windows path can have a verbatim drive/UNC prefix while the
+// file picker gives us the ordinary spelling of the same volume.
+#[cfg(windows)]
+fn strip_root<'a>(path: &'a Path, root: &Path) -> Option<&'a Path> {
+    use notes_core::maintenance::windows_name_eq;
+    use std::path::Prefix;
+    let mut components = path.components();
+    for expected in root.components() {
+        let same = match (components.next()?, expected) {
+            (Component::Normal(a), Component::Normal(b)) => windows_name_eq(a, b),
+            (Component::Prefix(a), Component::Prefix(b)) => match (a.kind(), b.kind()) {
+                (
+                    Prefix::Disk(a) | Prefix::VerbatimDisk(a),
+                    Prefix::Disk(b) | Prefix::VerbatimDisk(b),
+                ) => a.eq_ignore_ascii_case(&b),
+                (
+                    Prefix::UNC(a, share_a) | Prefix::VerbatimUNC(a, share_a),
+                    Prefix::UNC(b, share_b) | Prefix::VerbatimUNC(b, share_b),
+                ) => windows_name_eq(a, b) && windows_name_eq(share_a, share_b),
+                _ => false,
+            },
+            (a, b) => a == b,
+        };
+        if !same {
+            return None;
+        }
+    }
+    Some(components.as_path())
+}
+
+#[cfg(not(windows))]
+fn strip_root<'a>(path: &'a Path, root: &Path) -> Option<&'a Path> {
+    path.strip_prefix(root).ok()
+}
+
 pub(super) fn resolve_confined_path(
     base_dir: &Path,
     user_path: Option<String>,
     default_name: &str,
     allow_existing: bool,
 ) -> Result<PathBuf> {
-    let input = Path::new(
-        user_path
-            .as_deref()
-            .filter(|p| !p.trim().is_empty())
-            .unwrap_or(default_name),
-    );
+    let raw = user_path
+        .as_deref()
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or(default_name);
     let invalid = "请选择指定目录内的路径";
-    if input.components().any(|c| c == Component::ParentDir) {
+    // Inspect the caller's spelling before component parsing or verbatim joins.
+    if raw.split(std::path::is_separator).any(|part| part == "..") {
         return Err(invalid.into());
     }
+    let input = Path::new(raw);
 
     // Anchor even an as-yet-uncreated output directory to its trusted parent.
     let root = base_dir
@@ -40,18 +76,29 @@ pub(super) fn resolve_confined_path(
         .canonicalize()
         .map_err(err)?
         .join(base_dir.file_name().ok_or(invalid)?);
-    match fs::symlink_metadata(&root) {
-        Ok(_) if root.canonicalize().map_err(err)? != root || !root.is_dir() => {
-            return Err(invalid.into())
+    let root = match fs::symlink_metadata(&root) {
+        Ok(meta) => {
+            if !meta.is_dir() {
+                return Err(invalid.into());
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                // Reject junctions as well as symbolic links at the trusted root.
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+                if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    return Err(invalid.into());
+                }
+            }
+            root.canonicalize().map_err(err)?
         }
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(err(e)),
-        _ => (),
-    }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => root,
+        Err(e) => return Err(err(e)),
+    };
     let relative = if input.is_absolute() {
-        input
-            .strip_prefix(base_dir)
-            .or_else(|_| input.strip_prefix(&root))
-            .map_err(|_| invalid)?
+        strip_root(input, base_dir)
+            .or_else(|| strip_root(input, &root))
+            .ok_or(invalid)?
     } else {
         input
     };
@@ -72,6 +119,8 @@ pub(super) fn resolve_confined_path(
         match fs::symlink_metadata(&path) {
             Ok(_) => {
                 path = path.canonicalize().map_err(err)?;
+                // Both paths now have their filesystem spelling. Keep this physical
+                // check exact, including on volumes with case-sensitive directories.
                 if !path.starts_with(&root) {
                     return Err(invalid.into());
                 }
@@ -120,12 +169,11 @@ fn valid_windows_component(name: &std::ffi::OsStr) -> bool {
 pub(super) fn backup_source(data_dir: &Path, backup_path: String) -> Result<PathBuf> {
     let root = data_dir.canonicalize().map_err(err)?;
     let path = Path::new(&backup_path);
-    let relative = path
-        .strip_prefix(data_dir)
-        .or_else(|_| path.strip_prefix(&root))
+    let relative = strip_root(path, data_dir)
+        .or_else(|| strip_root(path, &root))
         .unwrap_or(path);
     let invalid = "请选择数据目录或 backups 目录内的备份文件";
-    let source = if let Ok(child) = relative.strip_prefix("backups") {
+    let source = if let Some(child) = strip_root(relative, Path::new("backups")) {
         resolve_confined_path(
             &data_dir.join("backups"),
             Some(child.to_str().ok_or(invalid)?.into()),
@@ -139,11 +187,20 @@ pub(super) fn backup_source(data_dir: &Path, backup_path: String) -> Result<Path
         {
             return Err(invalid.into());
         }
-        resolve_confined_path(data_dir, Some(backup_path), "", true)?
+        let source = resolve_confined_path(data_dir, Some(backup_path), "", true)?;
+        if source.parent() != Some(&root) {
+            // A direct alias may resolve to a backup, but never to another data subdirectory.
+            resolve_confined_path(
+                &data_dir.join("backups"),
+                Some(source.to_str().ok_or(invalid)?.into()),
+                "",
+                true,
+            )?
+        } else {
+            source
+        }
     };
-    if source.is_file()
-        && (source.parent() == Some(&root) || source.starts_with(root.join("backups")))
-    {
+    if source.is_file() {
         Ok(source)
     } else {
         Err(invalid.into())
@@ -191,12 +248,15 @@ mod tests {
             resolve(Some(nested.to_str().unwrap().into()), false).unwrap(),
             nested
         );
+        // Windows PathBuf::push on a verbatim base consumes ".." before the resolver sees it.
+        let sep = std::path::MAIN_SEPARATOR;
         for bad in [
-            base.clone(),
-            dir.0.join("exports-extra/new.md"),
-            base.join("nested/../new.md"),
+            base.display().to_string(),
+            dir.0.join("exports-extra/new.md").display().to_string(),
+            format!("{}{sep}nested{sep}..{sep}new.md", base.display()),
+            "nested/../new.md".into(),
         ] {
-            assert!(resolve(Some(bad.to_str().unwrap().into()), false).is_err());
+            assert!(resolve(Some(bad.clone()), false).is_err(), "{bad}");
         }
         fs::create_dir(&base).unwrap();
         fs::write(base.join("used.md"), b"keep").unwrap();
@@ -205,6 +265,43 @@ mod tests {
             resolve(Some("used.md".into()), true).unwrap(),
             base.join("used.md")
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn mixed_case_and_verbatim_paths_resolve_within_the_same_root() {
+        let dir = TestDir::new();
+        let backups = dir.0.join("backups");
+        fs::create_dir(&backups).unwrap();
+        let copy = backups.join("copy.db");
+        fs::write(&copy, b"backup").unwrap();
+        let mixed = format!(r"{}\BACKUPS\copy.db", dir.0.display().to_string().to_ascii_uppercase());
+        for absolute in [mixed.as_str(), mixed.strip_prefix(r"\\?\").unwrap()] {
+            assert_eq!(backup_source(&dir.0, absolute.into()).unwrap(), copy);
+            let new = format!(r"{}\new.md", absolute.rsplit_once('\\').unwrap().0);
+            assert_eq!(
+                resolve_confined_path(&backups, Some(new), "", false).unwrap(),
+                backups.join("new.md")
+            );
+        }
+        assert_eq!(backup_source(&dir.0, r"BACKUPS\copy.db".into()).unwrap(), copy);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unc_roots_match_whole_server_share_and_directory_names() {
+        let root = Path::new(r"\\?\UNC\Server\Share\Backups");
+        assert_eq!(
+            strip_root(Path::new(r"\\SERVER\share\BACKUPS\note.db"), root),
+            Some(Path::new("note.db"))
+        );
+        for other in [
+            r"\\server2\share\backups\note.db",
+            r"\\server\share2\backups\note.db",
+            r"\\server\share\backups-extra\note.db",
+        ] {
+            assert!(strip_root(Path::new(other), root).is_none());
+        }
     }
 
     #[test]

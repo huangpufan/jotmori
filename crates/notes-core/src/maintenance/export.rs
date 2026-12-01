@@ -1,10 +1,10 @@
 use super::{
-    atomic_fs::{protect_source, suffix, Temp},
+    atomic_fs::{protect_source, Temp},
     err,
     ExistingFile,
     Result,
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 use std::{
     collections::HashSet,
@@ -29,7 +29,7 @@ fn atomic_export(
     if let Some(src) = conn.path().filter(|s| !s.is_empty()) {
         protect_source(Path::new(src), path)?;
     }
-    let (temp, file) = Temp::create(suffix(path, ".tmp"))?;
+    let (temp, file) = Temp::create(path)?;
     let mut out = BufWriter::new(file);
     let notes_count = write(&mut out)?;
     out.flush().map_err(err)?;
@@ -57,12 +57,12 @@ pub fn export_note_markdown_with_policy(
     dest_path: &Path,
     existing: ExistingFile,
 ) -> Result<ExportReport> {
+    let content: String = conn
+        .query_row("SELECT content FROM notes WHERE id=?1", [note_id], |r| r.get(0))
+        .optional()
+        .map_err(err)?
+        .ok_or("便签不存在")?;
     atomic_export(dest_path, existing, conn, |out| {
-        let content: String = conn
-            .query_row("SELECT content FROM notes WHERE id=?1", [note_id], |r| {
-                r.get(0)
-            })
-            .map_err(err)?;
         out.write_all(content.as_bytes()).map_err(err)?;
         Ok(1)
     })
@@ -185,7 +185,7 @@ fn archive_name(title: &str, id: &str, trashed: bool, used: &mut HashSet<String>
     if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&device.as_str())
         || ["COM", "LPT"].iter().any(|p| {
             device.strip_prefix(p).is_some_and(|n| {
-                ["1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³"].contains(&n)
+                ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³"].contains(&n)
             })
         })
     {
@@ -252,4 +252,16 @@ pub fn export_all_zip_with_policy(
         zip.finish()?;
         Ok(count)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn archive_names_escape_zero_numbered_windows_devices() {
+        for title in ["COM0.ext", "lpt0.ext"] {
+            assert!(archive_name(title, "id", false, &mut HashSet::new()).starts_with('_'));
+        }
+    }
 }

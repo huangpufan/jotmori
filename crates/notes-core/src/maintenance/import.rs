@@ -1,8 +1,11 @@
 use super::{err, Result};
 use crate::{compute_title_and_preview, Note};
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 #[derive(Debug, Deserialize)]
 pub struct ImportInput {
@@ -18,8 +21,11 @@ pub enum ImportConflictPolicy {
 }
 #[derive(Debug, Default, Serialize)]
 pub struct ImportReport {
+    /// One ID per created or changed note, in input order.
     pub imported_ids: Vec<String>,
+    /// Inputs that left both the note and its history unchanged.
     pub skipped: usize,
+    /// Changed existing notes, already included in imported_ids.
     pub overwritten: usize,
 }
 
@@ -62,6 +68,54 @@ fn record_snapshot(conn: &Connection, id: &str, reason: &str) -> Result<()> {
     Ok(())
 }
 
+fn has_title(content: &str) -> bool {
+    !content.split('\n').next().unwrap_or("").trim().is_empty()
+}
+
+#[derive(Default)]
+struct LiveNotes<'a> {
+    // The original conflict order is newest updated_at, then smallest id.
+    titles: HashMap<String, (i64, String)>,
+    exact: HashSet<&'a str>,
+}
+
+impl<'a> LiveNotes<'a> {
+    fn load(
+        conn: &Connection,
+        files: &'a [ImportInput],
+        policy: ImportConflictPolicy,
+    ) -> Result<Self> {
+        let mut index = Self::default();
+        if files.is_empty() || matches!(policy, ImportConflictPolicy::CreateNew) {
+            return Ok(index);
+        }
+        // Borrow matching input bodies. The index never retains a copy of the database's bodies.
+        let requested: HashSet<_> = files.iter().map(|f| f.content.as_str()).collect();
+        let mut stmt = conn
+            .prepare("SELECT id,title,updated_at,content FROM notes WHERE deleted_at IS NULL")
+            .map_err(err)?;
+        let mut rows = stmt.query([]).map_err(err)?;
+        while let Some(row) = rows.next().map_err(err)? {
+            let body = row.get_ref(3).map_err(err)?.as_str().map_err(err)?;
+            if let Some(&matching) = requested.get(body) {
+                index.exact.insert(matching);
+            }
+            if has_title(body) {
+                let id: String = row.get(0).map_err(err)?;
+                let title: String = row.get(1).map_err(err)?;
+                let time: i64 = row.get(2).map_err(err)?;
+                let newer = index.titles.get(&title).is_none_or(|(prev, other)| {
+                    time > *prev || (time == *prev && id < *other)
+                });
+                if newer {
+                    index.titles.insert(title, (time, id));
+                }
+            }
+        }
+        Ok(index)
+    }
+}
+
 pub fn import_files(
     conn: &mut Connection,
     files: &[ImportInput],
@@ -71,6 +125,7 @@ pub fn import_files(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(err)?;
     let mut report = ImportReport::default();
+    let mut live = LiveNotes::load(&tx, files, policy)?;
     for file in files {
         let ext = Path::new(&file.filename)
             .extension()
@@ -80,22 +135,35 @@ pub fn import_files(
             return Err(format!("仅支持 .md 和 .txt：{}", file.filename));
         }
         let (title, preview) = compute_title_and_preview(&file.content);
+        let titled = has_title(&file.content);
+        let existing = live.titles.get(&title).filter(|_| titled);
+        let exact = live.exact.contains(file.content.as_str());
         match policy {
             ImportConflictPolicy::CreateNew => (),
-            ImportConflictPolicy::SkipDuplicate => {
-                let duplicate: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM notes WHERE deleted_at IS NULL AND (title=?1 OR content=?2))",
-                    params![title,file.content], |r| r.get(0)).map_err(err)?;
-                if duplicate {
+            ImportConflictPolicy::SkipDuplicate if exact || existing.is_some() => {
+                report.skipped += 1;
+                continue;
+            }
+            ImportConflictPolicy::SkipDuplicate => (),
+            ImportConflictPolicy::OverwriteByTitle => {
+                if !titled && exact {
                     report.skipped += 1;
                     continue;
                 }
-            }
-            ImportConflictPolicy::OverwriteByTitle => {
-                let existing: Option<String> = tx.query_row(
-                    "SELECT id FROM notes WHERE deleted_at IS NULL AND title=?1 ORDER BY updated_at DESC,id LIMIT 1",
-                    [&title], |r| r.get(0)).optional().map_err(err)?;
-                if let Some(id) = existing {
-                    record_snapshot(&tx, &id, "before_import")?;
+                if let Some((_, id)) = existing {
+                    // Probe the chosen primary key: earlier inputs may have changed its content.
+                    let identical: bool = tx
+                        .query_row(
+                            "SELECT content=?2 FROM notes WHERE id=?1",
+                            params![id, file.content],
+                            |r| r.get(0),
+                        )
+                        .map_err(err)?;
+                    if identical {
+                        report.skipped += 1;
+                        continue;
+                    }
+                    record_snapshot(&tx, id, "before_import")?;
                     tx.execute(
                         "UPDATE notes SET content=?2,title=?3,preview=?4,revision=revision+1,
                         updated_at=max(CAST(unixepoch('subsec')*1000 AS INTEGER),updated_at+1),
@@ -103,16 +171,21 @@ pub fn import_files(
                         params![id, file.content, title, preview],
                     )
                     .map_err(err)?;
-                    record_snapshot(&tx, &id, "import")?;
-                    report.imported_ids.push(id);
+                    record_snapshot(&tx, id, "import")?;
+                    report.imported_ids.push(id.clone());
                     report.overwritten += 1;
                     continue;
                 }
             }
         }
-        report
-            .imported_ids
-            .push(new_note(&tx, &file.content, "import")?.id);
+        let note = new_note(&tx, &file.content, "import")?;
+        if !matches!(policy, ImportConflictPolicy::CreateNew) {
+            live.exact.insert(&file.content);
+            if titled {
+                live.titles.insert(title, (note.updated_at, note.id.clone()));
+            }
+        }
+        report.imported_ids.push(note.id);
     }
     tx.commit().map_err(err)?;
     Ok(report)

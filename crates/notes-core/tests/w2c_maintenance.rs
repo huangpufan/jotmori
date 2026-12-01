@@ -40,6 +40,16 @@ fn contents(conn: &Connection, sql: &str) -> Vec<Vec<Value>> {
         .unwrap()
 }
 
+fn staging_exists(parent: &Path) -> bool {
+    match parent.read_dir() {
+        Ok(mut entries) => entries.any(|e| {
+            e.unwrap().file_name().to_string_lossy().starts_with(".jotmori-")
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => panic!("cannot inspect staging directory: {e}"),
+    }
+}
+
 fn python(code: &str, path: &Path) -> String {
     let exe = if cfg!(windows) { "python" } else { "python3" };
     let result = Command::new(exe)
@@ -87,7 +97,7 @@ fn hot_backup_under_continuous_writes_roundtrips_every_column() {
     let mut writer = Store::open(&src).unwrap();
     let changing = writer.create().unwrap().id;
     let backup = dir.path().join("sub/portable.db");
-    let temp = backup.with_added_extension("tmp");
+    let parent = backup.parent().unwrap();
     let (ready, receive) = mpsc::sync_channel(1);
     let done = AtomicBool::new(false);
     let overlap = AtomicUsize::new(0);
@@ -101,7 +111,7 @@ fn hot_backup_under_continuous_writes_roundtrips_every_column() {
                 if i == 1 {
                     ready.send(()).unwrap();
                 }
-                if temp.exists() {
+                if staging_exists(parent) {
                     overlap.fetch_add(1, Ordering::Relaxed);
                 }
                 i += 1;
@@ -127,7 +137,8 @@ fn hot_backup_under_continuous_writes_roundtrips_every_column() {
     assert_eq!(report.quick_check, "ok");
     assert!(report.foreign_key_ok);
     assert_eq!(report.sqlite_version, rusqlite::version());
-    for ext in ["db-wal", "db-shm", "db-journal", "db.tmp"] {
+    assert!(!staging_exists(parent));
+    for ext in ["db-wal", "db-shm", "db-journal"] {
         assert!(!backup.with_extension(ext).exists());
     }
     let copy = Store::open_readonly(&backup).unwrap();
@@ -171,12 +182,12 @@ fn cancellation_during_copy_keeps_prior_backup_and_removes_staging() {
     .unwrap();
     let dst = dir.path().join("backup.db");
     fs::write(&dst, b"previous file").unwrap();
-    let tmp = dst.with_added_extension("tmp");
+    let parent = dst.parent().unwrap();
     let flag = AtomicBool::new(false);
     thread::scope(|s| {
         s.spawn(|| {
             let deadline = Instant::now() + Duration::from_secs(10);
-            while !tmp.exists() {
+            while !staging_exists(parent) {
                 assert!(Instant::now() < deadline);
                 thread::yield_now();
             }
@@ -186,8 +197,8 @@ fn cancellation_during_copy_keeps_prior_backup_and_removes_staging() {
             .unwrap_err()
             .contains("cancelled"));
     });
-    assert_eq!(fs::read(dst).unwrap(), b"previous file");
-    assert!(!tmp.exists());
+    assert_eq!(fs::read(&dst).unwrap(), b"previous file");
+    assert!(!staging_exists(parent));
 }
 
 #[test]

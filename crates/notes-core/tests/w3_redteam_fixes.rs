@@ -81,6 +81,8 @@ fn migration_retry_refreshes_rollback_when_any_v1_table_changed() {
             INSERT INTO versions VALUES(1,'a','one',1,'create');
             INSERT INTO settings VALUES('existing',1);
             CREATE TRIGGER stop BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT,'stop'); END;").unwrap();
+        let legacy = path.with_added_extension("v1.bak.tmp");
+        fs::write(&legacy, b"interrupted old-format copy").unwrap();
         assert!(Store::open(&path).err().unwrap().contains("stop"));
         let backup = path.with_added_extension("v1.bak");
         let first = fs::read(&backup).unwrap();
@@ -101,7 +103,8 @@ fn migration_retry_refreshes_rollback_when_any_v1_table_changed() {
                 .unwrap(),
             1
         );
-        assert!(!backup.with_added_extension("tmp").exists());
+        assert_eq!(fs::read(&legacy).unwrap(), b"interrupted old-format copy");
+        assert_no_staging(dir.path());
     }
 }
 
@@ -133,6 +136,13 @@ fn no_replace_publication_preserves_an_occupied_destination() {
         fs::write(&dest, b"keep these bytes").unwrap();
         assert!(publish().is_err(), "{name}");
         assert_eq!(fs::read(&dest).unwrap(), b"keep these bytes");
-        assert!(!dest.with_added_extension("tmp").exists());
+        assert_no_staging(dir.path());
+    }
+}
+
+fn assert_no_staging(dir: &std::path::Path) {
+    for entry in dir.read_dir().unwrap() {
+        let name = entry.unwrap().file_name();
+        assert!(!name.to_string_lossy().starts_with(".jotmori-"), "{name:?}");
     }
 }

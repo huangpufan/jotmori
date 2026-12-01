@@ -1,5 +1,5 @@
 use super::{
-    atomic_fs::{entry_exists, no_sidecars, protect_source, publish_new, suffix, Temp},
+    atomic_fs::{no_sidecars, protect_source, publish_new, suffix, Temp},
     checks,
     counts,
     err,
@@ -121,9 +121,7 @@ pub fn hot_backup_with_policy(
     cancelled(cancel)?;
     protect_source(src_db, dest_db)?;
     no_sidecars(dest_db)?;
-    let temp_path = suffix(dest_db, ".tmp");
-    no_sidecars(&temp_path)?;
-    let (temp, file) = Temp::create(temp_path)?;
+    let (temp, file) = Temp::create(dest_db)?;
     drop(file);
     let mut dst = Connection::open(&temp.0).map_err(err)?;
     copy_snapshot(&src, &mut dst, pages_per_step, cancel)?;
@@ -156,9 +154,7 @@ pub fn restore_backup_to_dir(backup_db: &Path, target_dir: &Path) -> Result<Rest
     if db_path.try_exists().map_err(err)? {
         return Err("还原目录已有 notes.db，请选择新目录".into());
     }
-    let temp_path = suffix(&db_path, ".restore.tmp");
-    no_sidecars(&temp_path)?;
-    let (temp, file) = Temp::create(temp_path)?;
+    let (temp, file) = Temp::create(&db_path)?;
     drop(file);
     let mut staged = Connection::open(&temp.0).map_err(err)?;
     // Validate and copy exactly the same source snapshot, including committed WAL pages.
@@ -192,14 +188,7 @@ pub fn restore_backup_to_dir(backup_db: &Path, target_dir: &Path) -> Result<Rest
     staged.close().map_err(|(_, e)| err(e))?;
 
     // Exercise the production migration before publication. The source is the v1 rollback copy.
-    let rollback = suffix(&temp.0, ".v1.bak");
-    let rollback_tmp = suffix(&rollback, ".tmp");
-    no_sidecars(&rollback_tmp)?;
-    if entry_exists(&rollback)? || entry_exists(&rollback_tmp)? {
-        return Err("还原暂存区已有迁移备份".into());
-    }
-    let rollback_cleanup = Temp(rollback);
-    let rollback_tmp_cleanup = Temp(rollback_tmp);
+    let rollback_cleanup = Temp(suffix(&temp.0, ".v1.bak"));
     {
         let store = Store::open(&temp.0)?;
         store.settings()?;
@@ -213,7 +202,6 @@ pub fn restore_backup_to_dir(backup_db: &Path, target_dir: &Path) -> Result<Rest
     let (notes_count, versions_count) = counts(&staged)?;
     let schema_version = scalar(&staged, "PRAGMA user_version")?;
     staged.close().map_err(|(_, e)| err(e))?;
-    drop(rollback_tmp_cleanup);
     drop(rollback_cleanup);
     publish_new(temp, &db_path)?;
     Store::open(&db_path)?.settings()?;
