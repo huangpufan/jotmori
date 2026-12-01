@@ -531,26 +531,26 @@ impl Store {
         self.conn.query_row("SELECT id,note_id,content,created_at,reason FROM versions WHERE note_id=?1 AND id=?2",params![id,version_id],read_version).optional().map_err(db_error)?.ok_or_else(|| "找不到这个版本，可能已超出最近 200 个版本的保留范围".into())
     }
     pub fn append_scratchpad(&mut self, clipped: &str) -> Result<Value> {
-        let normalized = clipped.replace("\r\n", "\n").replace('\r', "\n");
-        let trimmed = normalized.trim();
+        let trimmed = clipped.trim();
         if trimmed.is_empty() {
             return Err("剪贴板中没有可追加的文本".into());
         }
-        let tx = self.conn.transaction().map_err(db_error)?;
+        // Reserve the writer before selecting the scratchpad identity and its revision.
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_error)?;
         let existing_id: Option<String> = tx
             .query_row(
-                "SELECT value FROM settings WHERE key='scratchpad_id'",
+                "SELECT n.id FROM settings s JOIN notes n ON n.id=s.value
+                 WHERE s.key='scratchpad_id' AND n.deleted_at IS NULL",
                 [],
                 |r| r.get(0),
             )
             .optional()
             .map_err(db_error)?;
-        let (mut note, created) = match existing_id
-            .filter(|id| !id.is_empty())
-            .and_then(|id| read_note(&tx, &id).ok())
-            .filter(|n| n.deleted_at.is_none())
-        {
-            Some(n) => (n, false),
+        let (mut note, created) = match existing_id {
+            Some(id) => (read_note(&tx, &id)?, false),
             None => {
                 let n = insert_note(&tx)?;
                 tx.execute(
@@ -561,22 +561,36 @@ impl Store {
                 (n, true)
             }
         };
-        let next_content = if note.content.trim().is_empty() {
-            trimmed.to_string()
-        } else if note.content.ends_with("\n\n") {
-            format!("{}{}", note.content, trimmed)
-        } else if note.content.ends_with('\n') {
-            format!("{}\n{}", note.content, trimmed)
+        let was_empty = note.content.is_empty();
+        if !was_empty && !note.content.ends_with("\n\n") && !note.content.ends_with("\n\r\n") {
+            if !note.content.ends_with('\n') {
+                note.content.push('\n');
+            }
+            note.content.push('\n');
+        }
+        note.content.push_str(&trimmed.replace("\r\n", "\n"));
+        (note.selection_start, note.selection_end) = if was_empty {
+            let end = note.content.encode_utf16().count() as i64;
+            (end, end)
         } else {
-            format!("{}\n\n{}", note.content, trimmed)
+            selection(&note.content, note.selection_start, note.selection_end)
         };
-        let (title, preview) = compute_title_and_preview(&next_content);
-        note.content = next_content;
+        let (title, preview) = compute_title_and_preview(&note.content);
         note.revision += 1;
         note.updated_at = now().max(note.updated_at + 1);
         tx.execute(
-            "UPDATE notes SET content=?1, revision=?2, updated_at=?3, title=?4, preview=?5 WHERE id=?6",
-            params![note.content, note.revision, note.updated_at, title, preview, note.id],
+            "UPDATE notes SET content=?1, revision=?2, updated_at=?3, title=?4, preview=?5,
+             selection_start=?6, selection_end=?7 WHERE id=?8",
+            params![
+                note.content,
+                note.revision,
+                note.updated_at,
+                title,
+                preview,
+                note.selection_start,
+                note.selection_end,
+                note.id
+            ],
         )
         .map_err(db_error)?;
         snapshot(&tx, &note, "capture")?;

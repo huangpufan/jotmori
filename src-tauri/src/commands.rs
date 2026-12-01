@@ -85,12 +85,18 @@ pub(super) async fn capture_clipboard(
     app: AppHandle,
     state: State<'_, Desktop>,
 ) -> Result<serde_json::Value> {
-    let clipped = capture::read_clipboard_text()?;
+    let clipped = tauri::async_runtime::spawn_blocking(capture::read_clipboard_text)
+        .await
+        .map_err(err)?
+        .map_err(|e| format!("无法读取剪贴板：{e}"))?;
     let val = state
         .db
         .request(Request::AppendScratchpad { text: clipped })
         .await?;
     let _ = app.emit("scratchpad-appended", val.clone());
+    if let Err(e) = refresh_tray(app.clone(), state, None).await {
+        let _ = app.emit("desktop-error", format!("速记已保存，无法刷新托盘：{e}"));
+    }
     Ok(val)
 }
 #[tauri::command]
@@ -247,25 +253,8 @@ pub(super) fn trigger_capture_clipboard(app: &AppHandle) {
         .unwrap_or(false);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let clipped = match capture::read_clipboard_text() {
-            Ok(text) if !text.trim().is_empty() => text,
+        match capture_clipboard(app.clone(), app.state::<Desktop>()).await {
             Ok(_) => {
-                report(&app, "剪贴板中没有可追加的文本。");
-                return;
-            }
-            Err(e) => {
-                report(&app, format!("无法读取剪贴板：{e}"));
-                return;
-            }
-        };
-        let state = app.state::<Desktop>();
-        match state
-            .db
-            .request(Request::AppendScratchpad { text: clipped })
-            .await
-        {
-            Ok(val) => {
-                let _ = app.emit("scratchpad-appended", val);
                 if !was_focused {
                     #[cfg(windows)]
                     let own_hwnd = window(&app)
@@ -281,7 +270,7 @@ pub(super) fn trigger_capture_clipboard(app: &AppHandle) {
                 }
             }
             Err(e) => {
-                report(&app, format!("速记写入失败：{e}"));
+                report(&app, format!("剪贴板速记失败：{e}"));
             }
         }
     });

@@ -16,6 +16,27 @@ pub(super) fn should_restore_foreground(
     previous.is_some() && (current.is_none() || current == previous || current == own)
 }
 
+#[cfg(any(windows, test))]
+const MAX_CLIPBOARD_BYTES: usize = 8 * 1024 * 1024;
+#[cfg(any(windows, test))]
+const CLIPBOARD_TOO_LARGE: &str = "Clipboard text exceeds the 8 MiB limit.";
+
+#[cfg(any(windows, test))]
+fn retry_clipboard_open(
+    mut open: impl FnMut() -> std::io::Result<()>,
+    mut wait: impl FnMut(std::time::Duration),
+) -> std::io::Result<()> {
+    for _ in 1..5 {
+        match open() {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                wait(std::time::Duration::from_millis(15));
+            }
+            result => return result,
+        }
+    }
+    open()
+}
+
 #[cfg(windows)]
 mod native {
     use super::ForegroundSnapshot;
@@ -89,16 +110,27 @@ mod native {
     /// Called only by an explicit capture action. The clipboard owns the returned HGLOBAL.
     pub fn read_clipboard_text() -> Result<String, String> {
         const CF_UNICODETEXT: u32 = 13;
-        if unsafe { OpenClipboard(ptr::null_mut()) } == 0 {
-            return Err("Could not open the clipboard.".into());
-        }
+        super::retry_clipboard_open(
+            || {
+                if unsafe { OpenClipboard(ptr::null_mut()) } != 0 {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::last_os_error())
+                }
+            },
+            std::thread::sleep,
+        )
+        .map_err(|e| format!("Could not open the clipboard: {e}"))?;
         let _clipboard = OpenClipboardGuard;
         let memory = unsafe { GetClipboardData(CF_UNICODETEXT) };
         if memory.is_null() {
             return Err("The clipboard contains no Unicode text.".into());
         }
         let bytes = unsafe { GlobalSize(memory) };
-        if bytes < size_of::<u16>() || bytes > isize::MAX as usize {
+        if bytes > super::MAX_CLIPBOARD_BYTES {
+            return Err(super::CLIPBOARD_TOO_LARGE.into());
+        }
+        if bytes < size_of::<u16>() {
             return Err("Invalid clipboard text size.".into());
         }
         let start = unsafe { GlobalLock(memory) }.cast::<u16>();
@@ -114,14 +146,18 @@ mod native {
 /// The caller holds the clipboard lock and supplies the allocation size in UTF-16 units.
 #[cfg(any(windows, test))]
 unsafe fn decode_clipboard_text(start: *const u16, units: usize) -> Result<String, String> {
+    if units > MAX_CLIPBOARD_BYTES / std::mem::size_of::<u16>() {
+        return Err(CLIPBOARD_TOO_LARGE.into());
+    }
     let length = (0..units)
         .find(|&i| unsafe { *start.add(i) == 0 })
         .ok_or("Clipboard text has no terminator.")?;
     if length == 0 {
         return Err("The clipboard text is empty.".into());
     }
-    let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(start, length) });
-    Ok(text.replace("\r\n", "\n"))
+    Ok(String::from_utf16_lossy(unsafe {
+        std::slice::from_raw_parts(start, length)
+    }))
 }
 
 #[cfg(windows)]
@@ -140,24 +176,6 @@ pub fn read_clipboard_text() -> Result<String, String> {
     Err("Clipboard capture is supported on Windows only.".into())
 }
 
-/// Preserve the existing note byte-for-byte. Only the new excerpt has its edges trimmed.
-#[allow(dead_code)]
-pub fn format_scratchpad_append(existing: &str, clipped: &str, _timestamp_label: &str) -> String {
-    let clipped = clipped.trim();
-    if clipped.is_empty() {
-        return existing.to_owned();
-    }
-    let separator =
-        if existing.is_empty() || existing.ends_with("\n\n") || existing.ends_with("\n\r\n") {
-            ""
-        } else if existing.ends_with('\n') {
-            "\n"
-        } else {
-            "\n\n"
-        };
-    format!("{existing}{separator}{}", clipped.replace("\r\n", "\n"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,7 +186,7 @@ mod tests {
         units.extend([0xd800, 0, 1234]);
         assert_eq!(
             unsafe { decode_clipboard_text(units.as_ptr(), units.len()) }.unwrap(),
-            "文🙂\n�"
+            "文🙂\r\n�"
         );
         assert!(unsafe { decode_clipboard_text(units.as_ptr(), 2) }.is_err());
         let empty = [0u16];
@@ -176,43 +194,43 @@ mod tests {
     }
 
     #[test]
-    fn empty_scratchpad_starts_with_trimmed_excerpt() {
+    fn caps_clipboard_allocation_before_decoding_even_with_an_early_nul() {
+        let mut units = vec![0u16; MAX_CLIPBOARD_BYTES / 2 + 1];
+        units[0] = b'x' as u16;
         assert_eq!(
-            format_scratchpad_append("", "  first \r\n", "12:00"),
-            "first"
+            unsafe { decode_clipboard_text(units.as_ptr(), units.len() - 1) }.unwrap(),
+            "x"
         );
+        assert!(unsafe { decode_clipboard_text(units.as_ptr(), units.len()) }
+            .unwrap_err()
+            .contains("8 MiB"));
     }
 
     #[test]
-    fn append_preserves_existing_text_and_completes_separator() {
-        for old in ["old  ", "old  \n", "old  \n\n"] {
-            assert_eq!(format_scratchpad_append(old, "new", ""), "old  \n\nnew");
-        }
-        assert_eq!(
-            format_scratchpad_append("old\n\n\n", "new", ""),
-            "old\n\n\nnew"
-        );
-        assert_eq!(
-            format_scratchpad_append("old\r\n\r\n", "new", ""),
-            "old\r\n\r\nnew"
-        );
-    }
-
-    #[test]
-    fn normalizes_excerpt_crlf_and_preserves_internal_spacing_and_unicode() {
-        assert_eq!(
-            format_scratchpad_append("草稿", "  中文\r\n  🙂🧑‍💻  ", ""),
-            "草稿\n\n中文\n  🙂🧑‍💻"
-        );
-    }
-
-    #[test]
-    fn whitespace_only_clipboard_leaves_note_intact() {
-        for old in ["", "草稿  \r\n"] {
-            assert_eq!(
-                format_scratchpad_append(old, "\u{3000}\t\r\n ", "today"),
-                old
+    fn clipboard_open_retries_only_contention_and_stops_on_success_or_budget() {
+        use std::io::{Error, ErrorKind};
+        for (succeeds, kind, attempts, waits) in [
+            (1, ErrorKind::PermissionDenied, 1, 0),
+            (3, ErrorKind::PermissionDenied, 3, 2),
+            (6, ErrorKind::PermissionDenied, 5, 4),
+            (3, ErrorKind::InvalidInput, 1, 0),
+        ] {
+            let mut called = 0;
+            let mut pauses = Vec::new();
+            let result = retry_clipboard_open(
+                || {
+                    called += 1;
+                    if called == succeeds {
+                        Ok(())
+                    } else {
+                        Err(Error::from(kind))
+                    }
+                },
+                |delay| pauses.push(delay),
             );
+            assert_eq!(called, attempts);
+            assert_eq!(pauses, vec![std::time::Duration::from_millis(15); waits]);
+            assert_eq!(result.is_ok(), called == succeeds);
         }
     }
 
