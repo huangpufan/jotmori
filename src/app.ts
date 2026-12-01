@@ -1,4 +1,5 @@
 import { createFindBar } from './editor/find-replace';
+import { clickedReference } from './editor/wikilink';
 import { createI18n } from './i18n';
 import { MarkdownEditor } from './markdown';
 import { HistoryPanel } from './panels/history-panel';
@@ -103,7 +104,7 @@ export class App {
     this.editor = this.bind(signal);
     this.history = new HistoryPanel(actions, this.modals, (text, selection) => this.markdown.set(text, selection));
     this.notes = new NotesPanelController(actions, this.modals, () => this.transitions.cancelPendingNavigation(),
-      (id, version) => this.history.restoreVersionAsNew(id, version));
+      (id, version) => this.history.restoreVersionAsNew(id, version), title => this.newNote(title));
     this.maintenance = new MaintenanceService(actions, this.modals, session => {
       this.markdown.set(session.note.content, session.selection);
       this.renderStatus();
@@ -127,6 +128,9 @@ export class App {
       'note.new': () => this.newNote(),
       'note.search': () => this.notes.openList(false, false),
       'note.searchHistory': () => this.notes.openList(false, true),
+      'note.outline': () => this.openOutline(),
+      'note.backlinks': () => this.notes.openBacklinks(),
+      'note.links': () => this.notes.openReferences(this.markdown.text),
       'note.toggleStar': () => this.toggleStar(),
       'note.find': () => this.openFind(false),
       'note.replace': () => this.openFind(true),
@@ -201,12 +205,22 @@ export class App {
         });
       }
     };
+    $('.writing').addEventListener('click', event => {
+      if (this.busy || this.modals.isOpen() || this.editor.composing) return;
+      const ref = clickedReference(event);
+      if (!ref) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void this.notes.openReference(ref);
+    }, { capture: true, signal: this.lifetime.signal });
     bindShellShortcuts({
       textarea: this.textarea, editor: this.editor, modals: this.modals, findBar: this.findBar,
       canFind: () => !this.busy && !!this.current && !this.textarea.disabled,
       zoom: action => this.applyZoom(action),
       newNote: () => this.newNote(),
       search: () => this.openList(false),
+      outline: () => this.openOutline(),
+      quickSwitch: () => this.notes.quickSwitch(),
     }, this.lifetime.signal);
   }
 
@@ -331,6 +345,14 @@ export class App {
     }
   }
 
+  private openOutline() {
+    this.notes.openOutline(this.markdown.text, (start, end) => {
+      this.current!.selection = { start, end, direction: 'forward' };
+      this.focusEditor();
+      this.markdown.revealRange(start, end);
+    });
+  }
+
   private openFind(replace: boolean) {
     if (this.busy || !this.current) return;
     this.modals.closeAll();
@@ -373,6 +395,7 @@ export class App {
     this.current.t = this.i18n.t;
     this.current.note.starred = note.starred;
     this.sessions.setActive(note.id);
+    this.notes.visits.visit(note.id);
     if (target) {
       const len = this.current.note.content.length;
       const start = Math.max(0, Math.min(target.start, len));
@@ -454,11 +477,18 @@ export class App {
     });
   }
 
-  private async newNote() {
+  private async newNote(title?: string) {
     await this.perform(async () => {
       await checkpointOrSaveSelection(this.current!, 'switch');
       const note = await this.bridge.data<Note>({ type: 'create_note' });
       this.modals.closeAll(); this.activate(note);
+      if (title) {
+        const content = '# ' + title;
+        const selection = { start: content.length, end: content.length, direction: 'none' as const };
+        this.current!.edit(content, selection);
+        this.markdown.set(content, selection);
+        await this.current!.flush();
+      }
     });
   }
 

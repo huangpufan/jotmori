@@ -1,4 +1,15 @@
 export const zhCN = {
+  outline: '标题大纲',
+  noHeadings: '此便签没有标题',
+  backlinks: '查看反向链接',
+  localLinks: '链接与标签',
+  noLocalLinks: '此便签没有本地链接或标签',
+  loading: '正在查找便签…',
+  createLinkedNote: '新建便签「{title}」',
+  unfinishedTasks: '未完成任务',
+  sortRecent: '最近更新（星标优先）',
+  sortTitle: '标题 A–Z',
+  openNote: '打开便签',
   // Window and editor
   switchNote: '切换便签',
   newNote: '新建便签',

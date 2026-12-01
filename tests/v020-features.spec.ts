@@ -106,6 +106,11 @@ test('Star, #tag filtering, Ctrl+P exact snippet jump, and Find Deleted Sentence
   await page.locator('#note-list button').filter({ hasText: '到版本历史中查找' }).click();
   await expect(page.locator('.history-hit')).toHaveCount(1);
   await expect(page.locator('.history-hit').first()).toContainText('旧合同编号9988');
+  await page.locator('.history-hit').getByRole('button', { name: '打开便签' }).click();
+  await expect(page.locator('#note-title')).toHaveText('# 项目交接 #工作');
+  await expect(editor).toHaveValue(edited);
+  await navigationCommand(page, 'note.searchHistory');
+  await page.locator('#search').fill('旧合同编号9988');
   // Restore deleted sentence's version as a new note
   await page.locator('.history-hit button').filter({ hasText: '恢复为新便签' }).click();
   await expect(page.locator('#panel')).toBeHidden();
@@ -297,4 +302,113 @@ test('command palette backdrop click returns focus without starting a window dra
   await expect(dialog).toHaveCount(0);
   await expect(page.locator('#editor')).toBeFocused();
   expect(await page.evaluate(() => (window as any).__test.actions)).not.toContain('drag');
+});
+
+async function navigationCommand(page: Page, id: string) {
+  await page.keyboard.press('Control+Shift+P');
+  const input = page.getByRole('combobox');
+  await input.fill(id);
+  await input.press('Enter');
+}
+
+async function ctrlClickText(page: Page, text: string) {
+  const point = await page.locator('.markdown-document').evaluate((root, value) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode as Text;
+      const at = node.data.indexOf(value);
+      if (at < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, at);
+      range.setEnd(node, at + value.length);
+      const r = range.getBoundingClientRect();
+      if (r.width && r.height) return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    }
+    throw new Error('No visible text for ' + value);
+  }, text);
+  await page.keyboard.down('Control');
+  try { await page.mouse.click(point.x, point.y); }
+  finally { await page.keyboard.up('Control'); }
+}
+
+test('outline shortcuts and palette jump to the chosen heading and retain the source', async ({ page }) => {
+  const editor = page.locator('#editor');
+  const content = '# First\n\n😀\n\n~~~\n# literal\n~~~\n\n## Last';
+  await editor.fill(content);
+  await saved(page);
+  await editor.press('Control+Shift+O');
+  const panel = page.locator('#panel');
+  await expect(panel.locator('.note-row')).toHaveText(['First', 'Last']);
+  await expect(panel.getByRole('button', { name: 'First' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  await expect(panel).toBeHidden();
+  await page.keyboard.press('Control+n');
+  await expect(editor).toHaveValue('');
+  const list = await page.request.post('/__test/data', { data: { type: 'list_notes', deleted: false, query: 'First' } });
+  const [summary] = (await list.json()).value;
+  const response = await page.request.post('/__test/data', { data: { type: 'get_note', id: summary.id } });
+  expect((await response.json()).value).toMatchObject({ content,
+    selection_start: content.indexOf('## Last'), selection_end: content.length });
+  await navigationCommand(page, 'note.outline');
+  await expect(panel).toContainText('此便签没有标题');
+});
+
+test('Ctrl+Tab follows visits and the Notes panel combines title sorting and open tasks', async ({ page }) => {
+  const editor = page.locator('#editor');
+  for (const [index, content] of ['Zebra\n\n- [ ] finish', 'Alpha\n\n* [ ] pending', 'Done\n\n- [x] finished'].entries()) {
+    if (index) {
+      await page.locator('#new').click();
+      await expect(editor).toHaveValue('');
+    }
+    await editor.fill(content);
+    await saved(page);
+  }
+  await page.keyboard.press('Control+Tab');
+  await expect(page.locator('#note-title')).toHaveText('Alpha');
+  await page.keyboard.press('Control+Tab');
+  await expect(page.locator('#note-title')).toHaveText('Done');
+  await page.keyboard.press('Control+p');
+  const panel = page.locator('#panel');
+  await page.keyboard.press('Control+Tab');
+  await expect(panel).toBeVisible();
+  await expect(page.locator('#note-title')).toHaveText('Done');
+  await panel.getByRole('button', { name: '未完成任务' }).click();
+  await panel.getByRole('button', { name: '最近更新（星标优先）' }).click();
+  await expect(panel.locator('.note-row strong')).toHaveText(['Alpha', 'Zebra']);
+  await panel.locator('#search').fill('finish');
+  await expect(panel.locator('.note-row strong')).toHaveText(['Zebra']);
+});
+
+test('local links, backlinks and tag discovery navigate across saved notes', async ({ page }) => {
+  const editor = page.locator('#editor');
+  await editor.fill('# Destination');
+  await saved(page);
+  await page.locator('#new').click();
+  await expect(editor).toHaveValue('');
+  await editor.fill('# Source\n\n[[destination]] and [[Draft]]\n\n#工作');
+  await saved(page);
+  await page.locator('#mode-toggle').click();
+  await ctrlClickText(page, '#工作');
+  const panel = page.locator('#panel');
+  await expect(panel.locator('.tag-pill[aria-pressed="true"]')).toContainText('#工作');
+  await expect(panel.locator('.note-row strong')).toHaveText(['Source']);
+  await page.keyboard.press('Escape');
+  await ctrlClickText(page, '[[destination]]');
+  await expect(page.locator('#note-title')).toHaveText('# Destination');
+  await navigationCommand(page, 'note.backlinks');
+  await expect(panel.locator('.note-row strong')).toHaveText(['Source']);
+  await panel.locator('#search').press('Enter');
+  await expect(page.locator('#note-title')).toHaveText('# Source');
+  await navigationCommand(page, 'note.links');
+  await panel.getByRole('button', { name: '[[Draft]]', exact: true }).click();
+  await expect(panel.getByRole('button', { name: '新建便签「Draft」' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#note-title')).toHaveText('# Source');
+  await ctrlClickText(page, '[[Draft]]');
+  await panel.getByRole('button', { name: '新建便签「Draft」' }).click();
+  await expect(page.locator('#note-title')).toHaveText('# Draft');
+  await saved(page);
+  const notes = await page.request.post('/__test/data', { data: { type: 'list_notes', deleted: false, query: '# Draft' } });
+  expect((await notes.json()).value).toHaveLength(1);
 });

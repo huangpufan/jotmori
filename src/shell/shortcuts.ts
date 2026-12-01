@@ -13,6 +13,8 @@ interface ShortcutActions {
   zoom(action: ZoomAction): Promise<void>;
   newNote(): Promise<void>;
   search(): Promise<void>;
+  outline(): void;
+  quickSwitch(): void;
 }
 
 export function bindShellShortcuts(actions: ShortcutActions, signal: AbortSignal) {
@@ -38,6 +40,14 @@ export function bindShellShortcuts(actions: ShortcutActions, signal: AbortSignal
     if (zoom) {
       e.preventDefault();
       void actions.zoom(zoom);
+      return;
+    }
+    if (e.ctrlKey && !e.metaKey && !e.altKey && ((e.shiftKey && key === 'o') || (!e.shiftKey && key === 'tab'))) {
+      e.preventDefault();
+      if (!e.repeat) {
+        if (key === 'o') actions.outline();
+        else actions.quickSwitch();
+      }
       return;
     }
     if (modifier && !e.shiftKey && (key === 'f' || key === 'h')) {

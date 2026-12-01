@@ -1,5 +1,9 @@
+import { marked } from 'marked';
+import { extractOutline } from '../editor/outline';
+import { safeMarkedLexer } from '../editor/safe-marked';
+import { hasBacklink, localReferences, resolveWikiTitle, wikiTitle, type LocalReference } from '../editor/wikilink';
 import { icon } from '../icons';
-import { historyHitContent, snippetNode } from '../search/palette';
+import { button, historyHitContent, snippetNode } from '../search/palette';
 import type { HistorySearchResult, SearchHit, TagSummary } from '../search/types';
 import { checkpointOrSaveSelection, type NoteActions } from '../shell/note-actions';
 import type { SelectionTarget } from '../transition';
@@ -7,7 +11,26 @@ import type { Note, PurgeReport, Summary } from '../types';
 import { $ } from '../ui/dom';
 import type { ModalHost } from '../ui/modal-host';
 
+export class RecentNotes {
+  private ids: string[] = [];
+  visit(id: string) { this.forget(id); this.ids.unshift(id); }
+  forget(id: string) { this.ids = this.ids.filter(other => other !== id); }
+  previous(): string | undefined { return this.ids[1]; }
+}
+
+export function hasOpenTask(source: string) {
+  let found = false;
+  marked.walkTokens(safeMarkedLexer(source) ?? [], token => {
+    if (token.type === 'list_item' && token.task && !token.checked) found = true;
+  });
+  return found;
+}
+
 export class NotesPanelController {
+  readonly visits = new RecentNotes();
+  private byTitle = false;
+  private openTasks = false;
+  private backlink?: string;
   private searchSeq = 0;
   private searchHistoryMode = false;
   private searchStarredOnly = false;
@@ -20,7 +43,79 @@ export class NotesPanelController {
 
   constructor(private actions: NoteActions, private host: ModalHost,
     private cancelNavigation: () => void,
-    private restoreVersionAsNew: (noteId: string, versionId: number) => Promise<void>) {}
+    private restoreVersionAsNew: (noteId: string, versionId: number) => Promise<void>,
+    private createWithTitle: (title: string) => Promise<void>) {}
+
+  quickSwitch() {
+    const id = this.visits.previous();
+    if (id) void this.actions.switchNote(id);
+  }
+
+  private choices(title: string, empty: string) {
+    this.host.openPanel('navigation', title, '<div class="note-list"></div>');
+    const list = this.host.panel.querySelector<HTMLElement>('.note-list')!;
+    list.textContent = empty;
+    return (label: string, run: () => void, level = 1) => {
+      const first = !list.firstElementChild;
+      if (first) list.replaceChildren();
+      const row = button(label, run);
+      row.className = 'note-row';
+      row.style.paddingInlineStart = (12 + (level - 1) * 12) + 'px';
+      list.append(row);
+      if (first) row.focus();
+    };
+  }
+
+  openOutline(source: string, reveal: (start: number, end: number) => void) {
+    const t = this.actions.i18n.t;
+    const add = this.choices(t('outline'), t('noHeadings'));
+    for (const h of extractOutline(source)) add(h.title || '#'.repeat(h.level), () => {
+      this.host.closePanel();
+      reveal(h.start, h.end);
+    }, h.level);
+  }
+
+  openReferences(source: string) {
+    const t = this.actions.i18n.t;
+    const add = this.choices(t('localLinks'), t('noLocalLinks'));
+    const seen = new Set<string>();
+    for (const ref of localReferences(source)) {
+      const label = ref.kind === 'wiki' ? '[[' + ref.value + ']]' : '#' + ref.value;
+      if (!seen.has(label)) add(label, () => void this.openReference(ref));
+      seen.add(label);
+    }
+  }
+
+  async openReference(ref: LocalReference) {
+    if (this.actions.busy || this.actions.composing) return;
+    if (ref.kind === 'tag') return this.openList(false, false, { tag: ref.value });
+    const t = this.actions.i18n.t;
+    const add = this.choices('[[' + ref.value + ']]', t('loading'));
+    const currentPanel = this.host.panelScope();
+    this.host.onPanelClose(this.cancelNavigation);
+    try {
+      const notes = await this.actions.bridge.data<Summary[]>({ type: 'list_notes', query: '', deleted: false });
+      if (!currentPanel()) return;
+      let note = resolveWikiTitle(ref.value, notes);
+      // Stored summaries project only the first 80 code points of a title.
+      if (!note) {
+        for (const summary of notes) {
+          if (Array.from(summary.title).length < 80 || !ref.value.toLowerCase().startsWith(wikiTitle(summary.title).toLowerCase())) continue;
+          const full = await this.actions.bridge.data<Note>({ type: 'get_note', id: summary.id });
+          if (!currentPanel()) return;
+          if (resolveWikiTitle(ref.value, [{ title: full.content.split('\n', 1)[0] }])) { note = summary; break; }
+        }
+      }
+      if (note) await this.actions.switchNote(note.id);
+      else add(t('createLinkedNote', { title: ref.value }), () => void this.createWithTitle(ref.value));
+    } catch (error) { if (currentPanel()) this.actions.notice(String(error)); }
+  }
+
+  openBacklinks() {
+    const source = this.actions.current?.note.content ?? '';
+    const title = source.split('\n', 1)[0].trim() || this.actions.i18n.t('untitled');
+    return this.openList(false, false, { backlink: title });
+  }
 
   private cancelHistory() {
     if (this.historyCancellation || !this.actions.bridge.cancelHistorySearch) return;
@@ -37,24 +132,37 @@ export class NotesPanelController {
     $('#filter-starred').hidden = history;
     $('#filter-starred').title = this.searchStarredOnly ? t('allNotes') : t('starredOnly');
     $('#tag-strip').hidden = history;
+    $<HTMLElement>('#panel [data-tasks]').hidden = history;
+    const sort = $<HTMLButtonElement>('#panel [data-sort]');
+    sort.hidden = history;
+    sort.textContent = this.byTitle ? t('sortTitle') : t('sortRecent');
+    $('#toggle-history-search').hidden = !!this.backlink;
     $('#toggle-history-search').setAttribute('aria-pressed', String(history));
     $<HTMLInputElement>('#search').placeholder = history ? t('historySearchPlaceholder') : t('searchPlaceholder');
     $('#list-caption').textContent = history ? t('historySearchHint') : t('searchNotesCaption');
   }
 
-  async openList(deleted: boolean, historyMode = false) {
+  async openList(deleted: boolean, historyMode = false, initial: { tag?: string; backlink?: string } = {}) {
     if (this.actions.busy || !this.actions.current) return;
     const t = this.actions.i18n.t;
     this.searchHistoryMode = !deleted && historyMode;
     this.searchStarredOnly = false;
-    this.searchTag = null;
+    this.searchTag = initial.tag ?? null;
+    this.openTasks = false;
+    this.backlink = initial.backlink;
     this.activeSearchIndex = 0;
     const controls = deleted
       ? `<div class="trash-bar"><p class="panel-caption">${t('searchTrashCaption')}</p><button id="empty-trash" class="secondary danger" type="button" hidden>${t('emptyTrash')}</button></div>`
-      : `<div class="search-filters"><button id="filter-starred" class="filter-chip" type="button" aria-pressed="false">${t('starredOnly')}</button><button id="toggle-history-search" class="filter-chip" type="button" aria-pressed="${this.searchHistoryMode}">${t('searchDeletedHistory')}</button><div id="tag-strip" class="tag-strip"></div></div><p id="list-caption" class="panel-caption">${this.searchHistoryMode ? t('historySearchHint') : t('searchNotesCaption')}</p>`;
+      : `<div class="search-filters">
+          <button id="filter-starred" class="filter-chip" type="button" aria-pressed="false">${t('starredOnly')}</button>
+          <button data-tasks class="filter-chip" type="button" aria-pressed="false">${t('unfinishedTasks')}</button>
+          <button data-sort class="filter-chip" type="button"></button>
+          <button id="toggle-history-search" class="filter-chip" type="button" aria-pressed="${this.searchHistoryMode}">${t('searchDeletedHistory')}</button>
+          <div id="tag-strip" class="tag-strip"></div>
+        </div><p id="list-caption" class="panel-caption">${this.searchHistoryMode ? t('historySearchHint') : t('searchNotesCaption')}</p>`;
     this.host.openPanel(
       deleted ? 'trash' : 'notes',
-      deleted ? t('trash') : t('myNotes'),
+      deleted ? t('trash') : this.backlink ? t('backlinks') + ' · ' + wikiTitle(this.backlink) : t('myNotes'),
       `<label class="search">${icon('search')}<input id="search" type="search" placeholder="${this.searchHistoryMode ? t('historySearchPlaceholder') : t('searchPlaceholder')}" aria-label="${t('searchPlaceholder')}" autocomplete="off"/></label>${controls}<div id="note-list" class="note-list"></div>`,
     );
     this.host.onPanelClose(() => {
@@ -84,6 +192,20 @@ export class NotesPanelController {
     };
     if (!deleted) {
       this.setHistorySearchMode(historyMode);
+      const sort = $<HTMLButtonElement>('#panel [data-sort]');
+      sort.onclick = () => {
+        this.byTitle = !this.byTitle;
+        this.setHistorySearchMode(false);
+        this.activeSearchIndex = 0;
+        void this.loadList(false);
+      };
+      const tasks = $<HTMLButtonElement>('#panel [data-tasks]');
+      tasks.onclick = () => {
+        this.openTasks = !this.openTasks;
+        tasks.setAttribute('aria-pressed', String(this.openTasks));
+        this.activeSearchIndex = 0;
+        void this.loadList(false);
+      };
       $('#filter-starred').onclick = () => {
         this.searchStarredOnly = !this.searchStarredOnly;
         this.setHistorySearchMode(false);
@@ -133,12 +255,15 @@ export class NotesPanelController {
       const strip = document.querySelector('#tag-strip');
       if (!strip) return;
       strip.replaceChildren();
-      for (const item of tags.slice(0, 12)) {
+      const visible = tags.slice(0, 12);
+      const selected = this.searchTag;
+      if (selected && !visible.some(t => t.tag === selected)) visible.unshift({ tag: selected, count: 0 });
+      for (const item of visible) {
         const chip = document.createElement('button');
         chip.type = 'button';
         chip.className = 'tag-pill';
         chip.setAttribute('aria-pressed', String(this.searchTag === item.tag));
-        chip.textContent = `#${item.tag} (${item.count})`;
+        chip.textContent = item.count ? `#${item.tag} (${item.count})` : `#${item.tag}`;
         chip.onclick = () => {
           this.searchTag = this.searchTag === item.tag ? null : item.tag;
           this.setHistorySearchMode(false);
@@ -163,30 +288,47 @@ export class NotesPanelController {
   private async refreshList(deleted: boolean, seq: number) {
     const t = this.actions.i18n.t;
     try {
+      const list = $('#note-list');
+      list.replaceChildren();
       const query = ($('#search') as HTMLInputElement).value;
       if (!deleted && this.searchHistoryMode) {
         await this.loadHistorySearch(seq, query);
         return;
       }
-      const useEnhancedSearch = !deleted && (Boolean(query) || this.searchStarredOnly || this.searchTag !== null);
-      const list = $('#note-list');
+      const useEnhancedSearch = !deleted && (Boolean(query) || this.searchStarredOnly || this.searchTag !== null || this.openTasks || !!this.backlink);
       if (useEnhancedSearch) {
-        const hits = await this.actions.bridge.data<SearchHit[]>({
+        let hits = await this.actions.bridge.data<SearchHit[]>({
           type: 'search_notes',
-          query,
+          query: query || (this.backlink ? '[[' : this.openTasks ? '[ ]' : ''),
           deleted: false,
           tag: this.searchTag,
           starred_only: this.searchStarredOnly,
-          limit: 50,
+          limit: this.openTasks || this.backlink ? undefined : 50,
         });
         if (seq !== this.searchSeq || this.host.mode !== 'notes') return;
+        if (this.openTasks || this.backlink) {
+          const filtered: SearchHit[] = [];
+          for (let i = 0; i < hits.length; i += 8) {
+            const batch = hits.slice(i, i + 8);
+            const bodies = await Promise.all(batch.map(h => this.actions.bridge.data<Note>({ type: 'get_note', id: h.id })));
+            if (seq !== this.searchSeq) return;
+            for (const [n, hit] of batch.entries()) {
+              const body = bodies[n].content;
+              if (this.backlink && !hasBacklink(body, this.backlink)) continue;
+              if (this.openTasks && !hasOpenTask(body)) continue;
+              filtered.push(hit);
+            }
+          }
+          hits = filtered;
+        }
+        if (this.byTitle) this.sortByTitle(hits, h => h.display_title);
         list.replaceChildren();
         if (!hits.length) {
           const empty = document.createElement('p');
           empty.className = 'empty';
           empty.textContent = t('noMatchingNotes');
           list.append(empty);
-          if (query.trim()) {
+          if (query.trim() && !this.backlink) {
             const cta = document.createElement('button');
             cta.type = 'button';
             cta.className = 'secondary history-cta';
@@ -248,6 +390,7 @@ export class NotesPanelController {
         list.append(empty);
         return;
       }
+      if (this.byTitle && !deleted) this.sortByTitle(notes, n => wikiTitle(n.title));
       notes.forEach((n, index) => {
         const row = document.createElement('button');
         row.className = 'note-row';
@@ -284,6 +427,11 @@ export class NotesPanelController {
     } catch (e) {
       if (seq === this.searchSeq) this.actions.notice(String(e));
     }
+  }
+
+  private sortByTitle<T>(rows: T[], title: (row: T) => string) {
+    const { compare } = new Intl.Collator(this.actions.i18n.getLocale(), { sensitivity: 'base' });
+    rows.sort((a, b) => compare(title(a), title(b)));
   }
 
   private async loadHistorySearch(seq: number, query: string) {
@@ -332,6 +480,11 @@ export class NotesPanelController {
       restoreBtn.textContent = t('restoreAsNew');
       restoreBtn.onclick = () => void this.restoreVersionAsNew(hit.note_id, hit.version_id);
       actions.append(copyBtn, restoreBtn);
+      if (!hit.note_deleted) {
+        const open = button(t('openNote'), () => void this.actions.switchNote(hit.note_id));
+        open.className = 'secondary';
+        actions.append(open);
+      }
       card.append(...content, actions);
       list.append(card);
     }
@@ -414,6 +567,7 @@ export class NotesPanelController {
       if (session) await checkpointOrSaveSelection(session, 'switch');
       const target = session?.note ?? await this.actions.bridge.data<Note>({ type: 'get_note', id });
       const next = await this.actions.bridge.data<Note>({ type: 'trash_note', id, revision: target.revision });
+      this.visits.forget(id);
       if (session) session.note.deleted_at = Date.now();
       if (id === this.actions.current!.note.id) this.actions.activate(next);
       if (!currentPanel()) return;
@@ -429,6 +583,7 @@ export class NotesPanelController {
       const session = this.actions.current!;
       await checkpointOrSaveSelection(session, 'switch');
       const next = await this.actions.bridge.data<Note>({ type: 'trash_note', id: session.note.id, revision: session.note.revision });
+      this.visits.forget(session.note.id);
       session.note.deleted_at = Date.now();
       this.host.closeAll(); this.actions.activate(next);
       this.actions.notice(this.actions.i18n.t('noteTrashed'));

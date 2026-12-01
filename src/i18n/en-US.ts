@@ -1,6 +1,17 @@
 import type { zhCN } from './zh-CN';
 
 export const enUS = {
+  outline: 'Heading outline',
+  noHeadings: 'No headings in this note',
+  backlinks: 'Backlinks',
+  localLinks: 'Links and tags',
+  noLocalLinks: 'No local links or tags in this note',
+  loading: 'Finding note…',
+  createLinkedNote: 'Create note “{title}”',
+  unfinishedTasks: 'Unfinished tasks',
+  sortRecent: 'Recent (starred first)',
+  sortTitle: 'Title A–Z',
+  openNote: 'Open note',
   // Window and editor
   switchNote: 'Switch note',
   newNote: 'New note',
