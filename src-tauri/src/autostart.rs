@@ -1,0 +1,272 @@
+use super::{err, Desktop, Result};
+use notes_core::{Geometry, Settings};
+use tauri::{AppHandle, State};
+use tauri_plugin_autostart::ManagerExt;
+
+pub(super) const AUTOSTART_FLAG: &str = "--autostart";
+
+#[derive(Debug, PartialEq)]
+pub(super) enum StartupAutostartPolicy {
+    Apply(bool),
+    PreserveExisting(String),
+}
+
+pub(super) fn resolve_startup_state(
+    settings_res: Result<Settings>,
+    geometry_res: Result<Option<Geometry>>,
+) -> (
+    Settings,
+    Option<Geometry>,
+    StartupAutostartPolicy,
+    Option<String>,
+) {
+    let (settings, policy) = match settings_res {
+        Ok(s) => {
+            let policy = StartupAutostartPolicy::Apply(s.autostart);
+            (s, policy)
+        }
+        Err(e) => (
+            Settings {
+                theme: "system".into(),
+                shortcut: "Ctrl+Alt+N".into(),
+                pinned: false,
+                autostart: false,
+                active_id: String::new(),
+                locale: "system".into(),
+                font_size: 16,
+                capture_shortcut: String::new(),
+                scratchpad_id: String::new(),
+            },
+            StartupAutostartPolicy::PreserveExisting(format!(
+                "无法读取开机启动设置，已保留系统当前状态：{e}"
+            )),
+        ),
+    };
+    let (geometry, notice) = match geometry_res {
+        Ok(g) => (g, None),
+        Err(e) => (None, Some(format!("无法恢复窗口位置，已使用默认位置：{e}"))),
+    };
+    (settings, geometry, policy, notice)
+}
+
+pub(super) fn launched_by_autostart(args: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
+    args.into_iter().any(|arg| arg.as_ref() == AUTOSTART_FLAG)
+}
+
+fn with_hidden_login_flag(command: &str) -> Option<String> {
+    if command
+        .split_whitespace()
+        .any(|token| token == AUTOSTART_FLAG)
+    {
+        return None;
+    }
+    Some(format!("{} {AUTOSTART_FLAG}", command.trim_end()))
+}
+
+pub(super) fn apply_autostart(app: &AppHandle, enable: bool) -> Result<()> {
+    let manager = app.autolaunch();
+    let current = manager
+        .is_enabled()
+        .map_err(|e| format!("无法读取开机启动状态：{e}"))?;
+    if enable {
+        if current {
+            // Keep the existing program path. Only add the flag that hides the window.
+            return ensure_hidden_login_flag(&app.package_info().name);
+        }
+        return manager
+            .enable()
+            .map_err(|e| format!("无法启用开机启动：{e}"));
+    }
+    if !current {
+        return Ok(());
+    }
+    manager
+        .disable()
+        .map_err(|e| format!("无法关闭开机启动：{e}"))
+}
+
+fn ensure_hidden_login_flag(app_name: &str) -> Result<()> {
+    #[cfg(windows)]
+    {
+        patch_windows_login_command(app_name)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        patch_linux_login_command(app_name)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = app_name;
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn patch_windows_login_command(app_name: &str) -> Result<()> {
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE};
+    use winreg::RegKey;
+    let key = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags(
+            "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",
+            KEY_READ | KEY_SET_VALUE,
+        )
+        .map_err(|e| format!("无法打开开机启动项：{e}"))?;
+    let current: String = key
+        .get_value(app_name)
+        .map_err(|e| format!("无法读取开机启动项：{e}"))?;
+    if let Some(updated) = with_hidden_login_flag(&current) {
+        key.set_value(app_name, &updated)
+            .map_err(|e| format!("无法更新开机启动项：{e}"))?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn patch_linux_login_command(app_name: &str) -> Result<()> {
+    let home = std::env::var("HOME").map_err(|_| "无法定位开机启动文件".to_string())?;
+    let path = std::path::PathBuf::from(home)
+        .join(".config/autostart")
+        .join(format!("{app_name}.desktop"));
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("无法读取开机启动项：{e}"))?;
+    let mut changed = false;
+    let updated: String = text
+        .lines()
+        .map(|line| {
+            let Some(command) = line.strip_prefix("Exec=") else {
+                return line.to_string();
+            };
+            match with_hidden_login_flag(command) {
+                Some(command) => {
+                    changed = true;
+                    format!("Exec={command}")
+                }
+                None => line.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if changed {
+        let updated = if text.ends_with('\n') {
+            format!("{updated}\n")
+        } else {
+            updated
+        };
+        std::fs::write(&path, updated).map_err(|e| format!("无法更新开机启动项：{e}"))?;
+    }
+    Ok(())
+}
+#[tauri::command]
+pub(super) async fn set_autostart(
+    app: AppHandle,
+    state: State<'_, Desktop>,
+    value: bool,
+) -> Result<bool> {
+    let _guard = state.settings_lock.lock().await;
+    let old = state.config.lock().map_err(err)?.autostart;
+    apply_autostart(&app, value)?;
+    if let Err(e) = state
+        .db
+        .call(move |s| s.set_setting("autostart", if value { "true" } else { "false" }))
+        .await
+    {
+        let _ = apply_autostart(&app, old);
+        return Err(e);
+    }
+    let mut c = state.config.lock().map_err(err)?;
+    c.autostart = value;
+    c.autostart_error = None;
+    Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn saved_settings(autostart: bool) -> Settings {
+        Settings {
+            theme: "dark".into(),
+            shortcut: "Ctrl+Shift+J".into(),
+            pinned: true,
+            autostart,
+            active_id: "last-note".into(),
+            locale: "system".into(),
+            font_size: 16,
+            capture_shortcut: String::new(),
+            scratchpad_id: String::new(),
+        }
+    }
+
+    #[test]
+    fn corrupt_geometry_keeps_all_saved_settings() {
+        let saved = saved_settings(true);
+        let (settings, geometry, policy, notice) =
+            resolve_startup_state(Ok(saved.clone()), Err("invalid JSON".into()));
+        assert_eq!(
+            serde_json::to_value(settings).unwrap(),
+            serde_json::to_value(saved).unwrap()
+        );
+        assert!(geometry.is_none());
+        assert_eq!(policy, StartupAutostartPolicy::Apply(true));
+        assert!(notice.unwrap().contains("invalid JSON"));
+    }
+
+    #[test]
+    fn unreadable_settings_preserve_os_autostart_and_valid_geometry() {
+        let saved = Geometry {
+            x: 35,
+            y: -10,
+            width: 480.0,
+            height: 600.0,
+        };
+        let (settings, geometry, policy, notice) =
+            resolve_startup_state(Err("locked".into()), Ok(Some(saved.clone())));
+        assert_eq!(
+            policy,
+            StartupAutostartPolicy::PreserveExisting(
+                "无法读取开机启动设置，已保留系统当前状态：locked".into()
+            )
+        );
+        assert!(!settings.autostart);
+        assert_eq!(settings.shortcut, "Ctrl+Alt+N");
+        assert_eq!(
+            serde_json::to_value(geometry.unwrap()).unwrap(),
+            serde_json::to_value(saved).unwrap()
+        );
+        assert!(notice.is_none());
+    }
+
+    #[test]
+    fn readable_settings_apply_the_stored_autostart_choice() {
+        for enable in [false, true] {
+            let (_, _, policy, notice) =
+                resolve_startup_state(Ok(saved_settings(enable)), Ok(None));
+            assert_eq!(policy, StartupAutostartPolicy::Apply(enable));
+            assert!(notice.is_none());
+        }
+    }
+
+    #[test]
+    fn only_the_login_flag_keeps_the_window_hidden() {
+        assert!(launched_by_autostart(["jotmori.exe", "--autostart"]));
+        assert!(!launched_by_autostart(["jotmori.exe"]));
+        assert!(!launched_by_autostart(["jotmori.exe", "--minimized"]));
+    }
+
+    #[test]
+    fn an_existing_login_command_gains_the_hide_flag_without_a_new_path() {
+        assert_eq!(
+            super::with_hidden_login_flag(r"C:\Users\hpf\AppData\Local\Jotmori\jotmori.exe"),
+            Some(r"C:\Users\hpf\AppData\Local\Jotmori\jotmori.exe --autostart".into())
+        );
+        assert_eq!(
+            super::with_hidden_login_flag(r"C:\Users\hpf\AppData\Local\Jotmori\jotmori.exe "),
+            Some(r"C:\Users\hpf\AppData\Local\Jotmori\jotmori.exe --autostart".into())
+        );
+        assert_eq!(
+            super::with_hidden_login_flag(
+                r"C:\Users\hpf\AppData\Local\Jotmori\jotmori.exe --autostart"
+            ),
+            None
+        );
+    }
+}
