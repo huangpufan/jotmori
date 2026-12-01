@@ -12,19 +12,30 @@ export class NotesPanelController {
   private searchHistoryMode = false;
   private searchStarredOnly = false;
   private searchTag: string | null = null;
-  private searchTags: TagSummary[] = [];
+  private tagRequest = 0;
   private activeSearchIndex = 0;
-  private currentTrashIds: string[] = [];
+  private historyCancellation?: Promise<void>;
+  private inputTimer?: ReturnType<typeof setTimeout>;
+  private pendingList?: Promise<void>;
 
   constructor(private actions: NoteActions, private host: ModalHost,
     private cancelNavigation: () => void,
     private restoreVersionAsNew: (noteId: string, versionId: number) => Promise<void>) {}
 
+  private cancelHistory() {
+    if (this.historyCancellation || !this.actions.bridge.cancelHistorySearch) return;
+    this.historyCancellation = this.actions.bridge.cancelHistorySearch().catch(() => {}).finally(() => {
+      this.historyCancellation = undefined;
+    });
+  }
+
   private setHistorySearchMode(history: boolean) {
-    if (this.searchHistoryMode && !history) void this.actions.bridge.cancelHistorySearch?.().catch(() => {});
+    if (this.searchHistoryMode && !history) this.cancelHistory();
     this.searchHistoryMode = history;
     if (this.host.mode !== 'notes') return;
     const t = this.actions.i18n.t;
+    $('#filter-starred').hidden = history;
+    $('#tag-strip').hidden = history;
     $('#toggle-history-search').setAttribute('aria-pressed', String(history));
     $<HTMLInputElement>('#search').placeholder = history ? t('historySearchPlaceholder') : t('searchPlaceholder');
     $('#list-caption').textContent = history ? t('historySearchHint') : t('searchNotesCaption');
@@ -33,11 +44,10 @@ export class NotesPanelController {
   async openList(deleted: boolean, historyMode = false) {
     if (this.actions.busy || !this.actions.current) return;
     const t = this.actions.i18n.t;
-    this.setHistorySearchMode(!deleted && historyMode);
+    this.searchHistoryMode = !deleted && historyMode;
     this.searchStarredOnly = false;
     this.searchTag = null;
     this.activeSearchIndex = 0;
-    this.currentTrashIds = [];
     const controls = deleted
       ? `<div class="trash-bar"><p class="panel-caption">${t('searchTrashCaption')}</p><button id="empty-trash" class="secondary danger" type="button" hidden>${t('emptyTrash')}</button></div>`
       : `<div class="search-filters"><button id="filter-starred" class="filter-chip" type="button" aria-pressed="false">${t('starredOnly')}</button><button id="toggle-history-search" class="filter-chip" type="button" aria-pressed="${this.searchHistoryMode}">${t('searchDeletedHistory')}</button><div id="tag-strip" class="tag-strip"></div></div><p id="list-caption" class="panel-caption">${this.searchHistoryMode ? t('historySearchHint') : t('searchNotesCaption')}</p>`;
@@ -48,13 +58,31 @@ export class NotesPanelController {
     );
     this.host.onPanelClose(() => {
       this.searchSeq++;
+      clearTimeout(this.inputTimer);
+      this.inputTimer = undefined;
+      this.pendingList = undefined;
       this.cancelNavigation();
-      void this.actions.bridge.cancelHistorySearch?.().catch(() => {});
+      this.cancelHistory();
     });
     const searchInput = $('#search') as HTMLInputElement;
-    searchInput.oninput = () => { this.activeSearchIndex = 0; void this.loadList(deleted); };
-    searchInput.onkeydown = e => this.handleListKeydown(e);
+    searchInput.oninput = () => {
+      this.activeSearchIndex = 0;
+      this.searchSeq++;
+      clearTimeout(this.inputTimer);
+      $('#note-list').replaceChildren();
+      if (searchInput.value.trim()) this.inputTimer = setTimeout(() => void this.loadList(deleted), 60);
+      else void this.loadList(deleted);
+    };
+    searchInput.onkeydown = async e => {
+      if (e.isComposing || !['Enter', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+      e.preventDefault();
+      const loading = this.inputTimer !== undefined ? this.loadList(deleted) : this.pendingList;
+      const seq = this.searchSeq;
+      await loading;
+      if (seq === this.searchSeq) this.handleListKeydown(e);
+    };
     if (!deleted) {
+      this.setHistorySearchMode(historyMode);
       $('#filter-starred').onclick = () => {
         this.searchStarredOnly = !this.searchStarredOnly;
         this.setHistorySearchMode(false);
@@ -96,14 +124,15 @@ export class NotesPanelController {
   }
 
   private async loadTags() {
+    const currentPanel = this.host.panelScope();
+    const request = ++this.tagRequest;
     try {
       const tags = await this.actions.bridge.data<TagSummary[]>({ type: 'list_tags' });
-      if (this.host.mode !== 'notes') return;
-      this.searchTags = tags;
+      if (!currentPanel() || request !== this.tagRequest) return;
       const strip = document.querySelector('#tag-strip');
       if (!strip) return;
       strip.replaceChildren();
-      for (const item of this.searchTags.slice(0, 12)) {
+      for (const item of tags.slice(0, 12)) {
         const chip = document.createElement('button');
         chip.type = 'button';
         chip.className = 'tag-pill';
@@ -123,8 +152,14 @@ export class NotesPanelController {
     } catch { /* tags are progressive enhancement */ }
   }
 
-  async loadList(deleted: boolean) {
-    const seq = ++this.searchSeq;
+  loadList(deleted: boolean) {
+    clearTimeout(this.inputTimer);
+    this.inputTimer = undefined;
+    this.pendingList = this.refreshList(deleted, ++this.searchSeq);
+    return this.pendingList;
+  }
+
+  private async refreshList(deleted: boolean, seq: number) {
     const t = this.actions.i18n.t;
     try {
       const query = ($('#search') as HTMLInputElement).value;
@@ -202,9 +237,8 @@ export class NotesPanelController {
       if (seq !== this.searchSeq || !['trash', 'notes'].includes(this.host.mode)) return;
       list.replaceChildren();
       if (deleted) {
-        this.currentTrashIds = notes.map(n => n.id);
         const emptyBtn = document.querySelector<HTMLButtonElement>('#empty-trash');
-        if (emptyBtn) emptyBtn.hidden = notes.length === 0;
+        if (emptyBtn && (!query || notes.length)) emptyBtn.hidden = notes.length === 0;
       }
       if (!notes.length) {
         const empty = document.createElement('p');
@@ -254,8 +288,8 @@ export class NotesPanelController {
   private async loadHistorySearch(seq: number, query: string) {
     const t = this.actions.i18n.t;
     const list = $('#note-list');
-    void this.actions.bridge.cancelHistorySearch?.().catch(() => {});
     if (!query.trim()) {
+      this.cancelHistory();
       list.replaceChildren();
       const hint = document.createElement('p');
       hint.className = 'empty';
@@ -263,9 +297,14 @@ export class NotesPanelController {
       list.append(hint);
       return;
     }
+    if (this.historyCancellation) {
+      await this.historyCancellation;
+      if (seq !== this.searchSeq) return;
+    }
     const res = await this.actions.bridge.data<HistorySearchResult>({ type: 'search_history', query, limit: 30 });
     if (seq !== this.searchSeq || this.host.mode !== 'notes' || !this.searchHistoryMode) return;
     list.replaceChildren();
+    if (res.cancelled) return;
     if (!res.hits.length) {
       const empty = document.createElement('p');
       empty.className = 'empty';
@@ -276,7 +315,7 @@ export class NotesPanelController {
     for (const hit of res.hits) {
       const card = document.createElement('div');
       card.className = 'history-hit';
-      const content = historyHitContent(hit, this.actions.i18n.getLocale(), hit.note_title || t('untitled'));
+      const content = historyHitContent(hit, this.actions.i18n.getLocale(), (hit.note_title || t('untitled')) + (hit.note_deleted ? ' · ' + t('trash') : ''));
       const actions = document.createElement('div');
       actions.className = 'history-hit-actions';
       const copyBtn = document.createElement('button');
@@ -298,6 +337,7 @@ export class NotesPanelController {
   }
 
   private async purgeTrashedNote(id: string, noteTitle: string) {
+    const currentPanel = this.host.panelScope();
     const t = this.actions.i18n.t;
     const host = $('#panel-notice');
     host.hidden = false;
@@ -311,7 +351,9 @@ export class NotesPanelController {
     confirmBtn.onclick = () => void this.actions.perform(async () => {
       await this.actions.bridge.data<PurgeReport>({ type: 'purge_note', id });
       this.actions.sessions.delete(id);
+      if (!currentPanel()) return;
       await this.loadList(true);
+      if (!currentPanel()) return;
       this.actions.notice(t('notePurged'));
     });
     const cancelBtn = document.createElement('button');
@@ -323,9 +365,21 @@ export class NotesPanelController {
   }
 
   private async confirmAndEmptyTrash() {
-    if (!this.currentTrashIds.length) return;
+    const currentPanel = this.host.panelScope();
+    let notes: Summary[];
+    try {
+      notes = await this.actions.bridge.data<Summary[]>({ type: 'list_notes', query: '', deleted: true });
+    } catch (error) {
+      if (currentPanel()) this.actions.notice(String(error));
+      return;
+    }
+    if (!currentPanel()) return;
+    if (!notes.length) {
+      $('#empty-trash').hidden = true;
+      return;
+    }
     const t = this.actions.i18n.t;
-    const expected = [...this.currentTrashIds];
+    const expected = notes.map(note => note.id);
     const host = $('#panel-notice');
     host.hidden = false;
     host.replaceChildren();
@@ -338,7 +392,10 @@ export class NotesPanelController {
     confirmBtn.onclick = () => void this.actions.perform(async () => {
       await this.actions.bridge.data<PurgeReport>({ type: 'empty_trash', expected_ids: expected });
       for (const id of expected) this.actions.sessions.delete(id);
+      if (!currentPanel()) return;
       await this.loadList(true);
+      if (!currentPanel()) return;
+      $('#empty-trash').hidden = true;
       this.actions.notice(t('trashEmptied'));
     });
     const cancelBtn = document.createElement('button');
@@ -350,6 +407,7 @@ export class NotesPanelController {
   }
 
   private async deleteListedNote(id: string) {
+    const currentPanel = this.host.panelScope();
     await this.actions.perform(async () => {
       const session = this.actions.sessions.get(id);
       if (session) await checkpointOrSaveSelection(session, 'switch');
@@ -357,7 +415,9 @@ export class NotesPanelController {
       const next = await this.actions.bridge.data<Note>({ type: 'trash_note', id, revision: target.revision });
       if (session) session.note.deleted_at = Date.now();
       if (id === this.actions.current!.note.id) this.actions.activate(next);
-      await this.loadList(false);
+      if (!currentPanel()) return;
+      await Promise.all([this.loadList(false), this.loadTags()]);
+      if (!currentPanel()) return;
       this.actions.notice(this.actions.i18n.t('noteTrashed'));
       $('#search').focus();
     });
@@ -379,7 +439,7 @@ export class NotesPanelController {
       await checkpointOrSaveSelection(this.actions.current!, 'switch');
       const note = await this.actions.bridge.data<Note>({ type: 'restore_note', id });
       const cached = this.actions.sessions.get(id);
-      if (cached) cached.note.deleted_at = null;
+      if (cached) cached.acceptRestored(note);
       await this.actions.bridge.data({ type: 'set_active', id });
       this.host.closePanel(); this.actions.activate(note);
       this.actions.notice(this.actions.i18n.t('noteRestored'));

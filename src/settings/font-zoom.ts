@@ -16,7 +16,7 @@ export interface KeyLike {
 }
 
 export function clampFontSize(n: number): number {
-  if (Number.isNaN(n)) return DEFAULT_FONT_SIZE;
+  if (!Number.isFinite(n)) return DEFAULT_FONT_SIZE;
   return Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, Math.round(n)));
 }
 

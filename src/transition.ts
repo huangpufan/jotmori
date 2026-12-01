@@ -100,7 +100,7 @@ export class ActiveNoteTransitionOwner {
     options: { requireCurrent?: boolean; invalidateNav?: boolean } = {},
   ): Promise<boolean> {
     if (this.exclusivePending || (options.requireCurrent !== false && !this.hooks.hasCurrent())) return false;
-    this.cancelPendingNavigation();
+    if (options.invalidateNav !== false) this.cancelPendingNavigation();
     this.exclusivePending = true;
     this.activeOps++;
     let completed = false;
@@ -112,7 +112,7 @@ export class ActiveNoteTransitionOwner {
       } catch (error) {
         this.hooks.onError(error);
       } finally {
-        this.cancelPendingNavigation();
+        if (options.invalidateNav !== false) this.cancelPendingNavigation();
         this.exclusivePending = false;
         this.activeOps--;
         this.hooks.finishOperation();

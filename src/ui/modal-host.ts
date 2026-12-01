@@ -5,6 +5,7 @@ export class ModalHost {
   readonly panel = $<HTMLDialogElement>('#panel');
   readonly menu = $<HTMLDialogElement>('#menu');
   mode = '';
+  private generation = 0;
   private panelCleanups: (() => void)[] = [];
 
   constructor(private commands: CommandPalette, focus: () => void, signal: AbortSignal) {
@@ -27,9 +28,20 @@ export class ModalHost {
 
   isOpen() { return this.menu.open || this.panel.open || this.commands.isOpen(); }
 
+  panelScope() {
+    const generation = this.generation;
+    const wasOpen = this.panel.open;
+    return () => generation === this.generation && (!wasOpen || this.panel.open);
+  }
+
+  openMenu() {
+    if (!this.isOpen()) this.menu.showModal();
+  }
+
   onPanelClose(cleanup: () => void) { this.panelCleanups.push(cleanup); }
 
   private cleanupPanel() {
+    this.generation++;
     for (const fn of this.panelCleanups) {
       try { fn(); } catch { /* ignore */ }
     }
@@ -37,6 +49,7 @@ export class ModalHost {
   }
 
   openPanel(mode: string, heading: string, html: string) {
+    this.commands.close();
     this.cleanupPanel();
     this.menu.close();
     $('#panel-notice').hidden = true;

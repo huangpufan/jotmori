@@ -67,11 +67,15 @@ export class SessionCache {
 
   getOrCreate(note: Note, data: Data, changed: () => void, activeId?: string): NoteSession {
     let session = this.get(note.id);
+    if (session && !session.needsCheckpoint && note.revision > session.note.revision) {
+      session.acceptRestored(note);
+    }
     if (!session) {
       const preserved = this.preservedHistories.get(note.id);
       this.preservedHistories.delete(note.id);
       const history = preserved?.revision === note.revision ? preserved.history : undefined;
-      session = new NoteSession(note, data, changed, history);
+      // The desktop restore and scratchpad transactions snapshot their returned revision.
+      session = new NoteSession(note, data, changed, history, true);
       this.sessions.set(note.id, session);
     }
     this.evict(activeId ?? note.id);

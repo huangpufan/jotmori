@@ -205,6 +205,21 @@ describe('palette actions', () => {
     expect(run).toHaveBeenCalledTimes(1);
   });
 
+  it('leaves a reserved chord with its owner and restores focus on dismissal', () => {
+    let available = false;
+    const closed = vi.fn();
+    const palette = new CommandPalette(root(), new CommandRegistry(), 'en', undefined, () => available, closed);
+    expect(key('P', doc, doc, { ctrlKey: true, shiftKey: true }).defaultPrevented).toBe(false);
+    palette.open();
+    expect(palette.isOpen()).toBe(false);
+    available = true;
+    palette.open();
+    expect(palette.isOpen()).toBe(true);
+    key('Escape');
+    expect(closed).toHaveBeenCalledOnce();
+    palette.destroy();
+  });
+
   it('claims Ctrl+Shift+P, navigates commands, executes once and releases the shortcut on destroy', () => {
     const create = vi.fn(), find = vi.fn();
     const palette = new CommandPalette(root(), new CommandRegistry({ 'note.new': create, 'note.find': find }));

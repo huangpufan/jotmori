@@ -9,6 +9,7 @@ import { MaintenanceService } from './services/maintenance';
 import type { NoteSession } from './session';
 import { SessionCache } from './session-cache';
 import { DEFAULT_FONT_SIZE, zoomStep, type ZoomAction } from './settings/font-zoom';
+import { isRecordingShortcut } from './settings/shortcut-recorder';
 import { ChromeView } from './shell/chrome-view';
 import { EditorBridge } from './shell/editor-bridge';
 import { checkpointOrSaveSelection, navigateToNote, type NoteActions } from './shell/note-actions';
@@ -29,7 +30,9 @@ export class App {
   private i18n = createI18n('system');
   private booting = false;
   private transitions: ActiveNoteTransitionOwner;
-  private disposed: (() => void)[] = [];
+  private listeners = new Map<string, () => void>();
+  private recallPending = false;
+  private zoomWrite = Promise.resolve();
   private lifetime = new AbortController();
   private chrome = new ChromeView(this.i18n);
   private editor: EditorBridge;
@@ -55,7 +58,9 @@ export class App {
         }
       },
     });
-    this.findBar = createFindBar($('.writing'), this.markdown.find, { onClose: () => this.focusEditor() });
+    this.findBar = createFindBar($('.writing'), this.markdown.find, {
+      onClose: () => { if (document.activeElement !== this.textarea) this.focusEditor(); },
+    });
     this.commandPalette = this.createCommandPalette();
     this.transitions = new ActiveNoteTransitionOwner({
       hasCurrent: () => !!this.current,
@@ -64,6 +69,7 @@ export class App {
         this.textarea.readOnly = false;
         this.renderStatus();
         this.focusEditor();
+        this.finishRecall();
       },
       onError: e => this.notice(String(e)),
       onPendingLifecycle: action => void this.lifecycle(action),
@@ -86,7 +92,7 @@ export class App {
     this.history = new HistoryPanel(actions, this.modals, (text, selection) => this.markdown.set(text, selection));
     this.notes = new NotesPanelController(actions, this.modals, () => this.transitions.cancelPendingNavigation(),
       (id, version) => this.history.restoreVersionAsNew(id, version));
-    this.maintenance = new MaintenanceService(actions, session => {
+    this.maintenance = new MaintenanceService(actions, this.modals, session => {
       this.markdown.set(session.note.content, session.selection);
       this.renderStatus();
     });
@@ -110,8 +116,8 @@ export class App {
       'note.search': () => this.notes.openList(false, false),
       'note.searchHistory': () => this.notes.openList(false, true),
       'note.toggleStar': () => this.toggleStar(),
-      'note.find': () => { if (!this.busy && this.current) this.findBar.open(false); },
-      'note.replace': () => { if (!this.busy && this.current) this.findBar.open(true); },
+      'note.find': () => this.openFind(false),
+      'note.replace': () => this.openFind(true),
       'note.toggleMode': () => this.toggleEditorMode(),
       'note.history': () => this.history.openHistory(),
       'note.trash': () => this.notes.openList(true, false),
@@ -129,7 +135,11 @@ export class App {
       'app.hide': () => this.lifecycle('hide'),
       'app.quit': () => this.lifecycle('quit'),
     });
-    return new CommandPalette(document.body, registry, this.i18n.getLocale() === 'en-US' ? 'en' : 'zh');
+    return new CommandPalette(document.body, registry, this.i18n.getLocale() === 'en-US' ? 'en' : 'zh',
+      error => this.notice(String(error)),
+      () => !this.busy && !!this.current && !this.textarea.disabled && !this.modals.panel.open && !this.modals.menu.open &&
+        !isRecordingShortcut(),
+      () => this.focusEditor());
   }
 
   private readState() {
@@ -156,10 +166,10 @@ export class App {
     $('#new').onclick = () => void this.newNote();
     $('#pin').setAttribute('aria-pressed', 'false');
     $('#pin').onclick = () => void this.togglePin();
-    $('#more').onclick = () => { this.chrome.updateHistoryButtons(this.current); this.modals.menu.showModal(); };
+    $('#more').onclick = () => { this.chrome.updateHistoryButtons(this.current); this.modals.openMenu(); };
     $('#hide').onclick = () => void this.lifecycle('hide');
     $('#quit').onclick = () => { this.modals.menu.close(); void this.lifecycle('quit'); };
-    $('#find').onclick = () => { this.modals.menu.close(); if (!this.busy && this.current) this.findBar.open(false); };
+    $('#find').onclick = () => this.openFind(false);
     $('#commands').onclick = () => { this.modals.menu.close(); if (!this.busy && this.current) this.commandPalette.open(); };
     $('#history').onclick = () => void this.history.openHistory();
     $('#trash').onclick = () => void this.notes.openList(true, false);
@@ -181,7 +191,7 @@ export class App {
     };
     bindShellShortcuts({
       textarea: this.textarea, editor: this.editor, modals: this.modals, findBar: this.findBar,
-      canFind: () => !this.busy && !!this.current,
+      canFind: () => !this.busy && !!this.current && !this.textarea.disabled,
       zoom: action => this.applyZoom(action),
       newNote: () => this.newNote(),
       search: () => this.openList(false),
@@ -189,42 +199,42 @@ export class App {
   }
 
   private async listen(event: string, handle: (payload: unknown) => void) {
-    if (this.lifetime.signal.aborted) return;
-    try {
-      const remove = await this.bridge.listen(event, handle);
-      if (this.lifetime.signal.aborted) remove();
-      else this.disposed.push(remove);
-    } catch (error) {
-      for (const remove of this.disposed.splice(0)) remove();
-      throw error;
-    }
+    if (this.listeners.has(event) || this.lifetime.signal.aborted) return;
+    const remove = await this.bridge.listen(event, handle);
+    if (this.lifetime.signal.aborted) remove();
+    else this.listeners.set(event, remove);
+  }
+
+  private finishRecall() {
+    if (!this.recallPending || this.busy || this.textarea.disabled || !this.current) return;
+    this.recallPending = false;
+    this.modals.closeAll();
+    if (!this.findBar.element.hidden) this.findBar.close();
+    this.focusEditor();
+    const id = this.editor.pendingRecallId;
+    if (id !== null) void this.bridge.recallTraceMark?.(id, 'editor_ready').catch(() => {});
   }
 
   private async boot() {
     if (this.booting || this.lifetime.signal.aborted) return;
     this.booting = true; this.textarea.disabled = true; $('#loading').hidden = false; $('#boot-retry').hidden = true; $('#boot-quit').hidden = true;
     try {
-      if (!this.disposed.length) {
-        await this.listen('lifecycle-request', action => { if (action === 'quit' || action === 'hide') void this.lifecycle(action); });
-        await this.listen('focus-editor', payload => {
-          this.editor.pendingRecallId = typeof payload === 'number' ? payload : null;
-          if (!this.busy) {
-            this.modals.closeAll(); this.focusEditor();
-            if (typeof payload === 'number' && this.bridge.recallTraceMark) {
-              void this.bridge.recallTraceMark(payload, 'editor_ready').catch(() => {});
-            }
-          }
-        });
-        await this.listen('pinned-changed', pinned => this.updatePin(Boolean(pinned)));
-        await this.listen('desktop-error', message => this.notice(String(message)));
-        await this.listen('tray-new-note', () => void this.newNote());
-        await this.listen('tray-open-note', id => { if (typeof id === 'string' && id) void this.switchNote(id); });
-        await this.listen('scratchpad-appended', payload => {
-          const data = payload as { note?: Note } | null;
-          const updated = data?.note;
-          if (updated) this.maintenance.receiveScratchpad(updated);
-        });
-      }
+      await this.listen('lifecycle-request', action => { if (action === 'quit' || action === 'hide') void this.lifecycle(action); });
+      await this.listen('focus-editor', payload => {
+        this.editor.pendingRecallId = typeof payload === 'number' ? payload : null;
+        this.recallPending = true;
+        this.commandPalette.close();
+        this.finishRecall();
+      });
+      await this.listen('pinned-changed', pinned => this.updatePin(Boolean(pinned)));
+      await this.listen('desktop-error', message => this.notice(String(message)));
+      await this.listen('tray-new-note', () => void this.newNote());
+      await this.listen('tray-open-note', id => { if (typeof id === 'string' && id) void this.switchNote(id); });
+      await this.listen('scratchpad-appended', payload => {
+        const data = payload as { note?: Note } | null;
+        const updated = data?.note;
+        if (updated) this.maintenance.receiveScratchpad(updated);
+      });
       if (this.lifetime.signal.aborted) return;
       const boot = await this.bridge.data<Bootstrap>({ type: 'bootstrap' });
       if (this.lifetime.signal.aborted) return;
@@ -248,7 +258,7 @@ export class App {
       this.notice(String(e));
     } finally {
       if (this.lifetime.signal.aborted) return;
-      this.booting = false; this.textarea.readOnly = false; this.renderStatus(); this.focusEditor(); this.transitions.drainPendingLifecycle();
+      this.booting = false; this.textarea.readOnly = false; this.renderStatus(); this.focusEditor(); this.finishRecall(); this.transitions.drainPendingLifecycle();
     }
   }
 
@@ -260,15 +270,23 @@ export class App {
     this.renderStatus();
   }
 
-  private async applyZoom(action: ZoomAction) {
-    const current = this.settings?.font_size ?? DEFAULT_FONT_SIZE;
+  private applyZoom(action: ZoomAction) {
+    this.zoomWrite = this.zoomWrite.then(() => this.persistZoom(action));
+    return this.zoomWrite;
+  }
+
+  private async persistZoom(action: ZoomAction) {
+    if (!this.settings || this.lifetime.signal.aborted) return;
+    const current = this.settings.font_size ?? DEFAULT_FONT_SIZE;
     const next = zoomStep(current, action);
     if (next === current) return;
     this.chrome.applyFontSize(next);
-    if (this.settings) this.settings.font_size = next;
+    this.settings.font_size = next;
     try {
       await this.bridge.data({ type: 'set_font_size', font_size: next });
     } catch (e) {
+      this.settings.font_size = current;
+      if (!this.lifetime.signal.aborted) this.chrome.applyFontSize(current);
       this.notice(String(e));
     }
   }
@@ -292,8 +310,15 @@ export class App {
     }
   }
 
+  private openFind(replace: boolean) {
+    if (this.busy || !this.current) return;
+    this.modals.closeAll();
+    this.findBar.open(replace);
+  }
+
   private toggleEditorMode() {
     if (!this.current || this.busy || this.editor.composing) return;
+    this.modals.closeAll();
     this.markdown.toggleSourceMode();
     this.renderStatus();
   }
@@ -316,13 +341,13 @@ export class App {
   }
 
   private focusEditor() {
-    if (this.lifetime.signal.aborted || !this.current || this.modals.isOpen() || this.textarea.disabled) return;
+    if (this.busy || !this.current || this.modals.isOpen() || this.textarea.disabled ||
+        (!this.findBar.element.hidden && this.findBar.element.contains(document.activeElement))) return;
     this.markdown.focus(this.current.selection);
   }
 
   private activate(note: Note, target?: SelectionTarget) {
     if (this.lifetime.signal.aborted) return;
-    this.findBar.close();
     this.current = this.sessions.getOrCreate(note, this.bridge.data, () => this.renderStatus(), note.id);
     this.current.note.starred = note.starred;
     this.sessions.setActive(note.id);
@@ -333,6 +358,7 @@ export class App {
       this.current.selection = { start, end, direction: target.direction ?? 'none' };
     }
     this.markdown.set(this.current.note.content, this.current.selection);
+    if (!this.findBar.element.hidden) this.findBar.close();
     if (target && target.start !== target.end) {
       this.markdown.revealRange(this.current.selection.start, this.current.selection.end);
     }
@@ -378,6 +404,7 @@ export class App {
   }
 
   private async lifecycle(action: 'hide' | 'quit') {
+    this.commandPalette.close();
     if (this.busy) { this.transitions.queueLifecycle(action); return; }
     if (!this.current) {
       if (action === 'quit') {
@@ -433,7 +460,8 @@ export class App {
     this.commandPalette.destroy();
     this.editor.destroy();
     this.findBar.destroy();
-    for (const remove of this.disposed.splice(0)) remove();
+    for (const remove of this.listeners.values()) remove();
+    this.listeners.clear();
     for (const session of this.sessions.values()) session.cancelTimers();
     this.textarea.closest('.note-window')?.remove();
   }

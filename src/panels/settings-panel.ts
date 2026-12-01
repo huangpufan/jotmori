@@ -36,6 +36,7 @@ export class SettingsPanel {
       <div class="setting-info"><h2 data-label="tipsHeading"></h2><p data-label="tipsBody"></p><p data-label="tipsShortcuts"></p></div>
       <p class="app-version"></p>
     </div>`);
+    const currentPanel = this.host.panelScope();
     for (const el of document.querySelectorAll<HTMLElement>('.settings-content [data-label]')) {
       el.textContent = t(el.dataset.label as MessageKey);
     }
@@ -51,7 +52,7 @@ export class SettingsPanel {
           this.preferences.settings!.theme = input.value as Settings['theme'];
           this.preferences.applyTheme();
         } catch (e) {
-          ($(`input[name="theme"][value="${old}"]`) as HTMLInputElement).checked = true;
+          if (currentPanel()) $<HTMLInputElement>(`input[name="theme"][value="${old}"]`).checked = true;
           throw e;
         }
       });
@@ -62,7 +63,7 @@ export class SettingsPanel {
       input.checked = input.value === currentLocale;
       input.onchange = async () => {
         const changed = await this.actions.perform(() => this.preferences.setLocale(input.value as LocaleSetting));
-        if (this.host.mode !== 'settings') return;
+        if (!currentPanel()) return;
         if (changed) this.openSettings();
         else for (const radio of document.querySelectorAll<HTMLInputElement>('input[name="locale"]')) {
           radio.checked = radio.value === (this.preferences.settings?.locale ?? 'system');
@@ -71,6 +72,7 @@ export class SettingsPanel {
     }
 
     const syncFontLabel = () => {
+      if (!currentPanel()) return;
       const el = document.querySelector('#font-size-val');
       if (el) el.textContent = `${this.preferences.settings?.font_size ?? DEFAULT_FONT_SIZE} px`;
     };
@@ -89,7 +91,7 @@ export class SettingsPanel {
           this.preferences.settings!.autostart = value;
           if (this.preferences.info) this.preferences.info.autostart_error = null;
         } catch (e) {
-          autostart.checked = !value;
+          if (currentPanel()) autostart.checked = !value;
           throw e;
         }
       });
@@ -103,7 +105,7 @@ export class SettingsPanel {
       const shortcut = await this.actions.bridge.shortcut(value);
       this.preferences.settings!.shortcut = shortcut;
       if (this.preferences.info) { this.preferences.info.shortcut = shortcut; this.preferences.info.shortcut_error = null; }
-      shortcutInput.value = shortcut;
+      if (currentPanel()) shortcutInput.value = shortcut;
       return shortcut;
     };
 
@@ -113,9 +115,9 @@ export class SettingsPanel {
       void this.actions.perform(async () => {
         try {
           const shortcut = await applyMainShortcut(value);
-          $('#shortcut-result').textContent = t('shortcut.enabled', { shortcut });
+          if (currentPanel()) $('#shortcut-result').textContent = t('shortcut.enabled', { shortcut });
         } catch (error) {
-          $('#shortcut-result').textContent = String(error).replace(/^Error: /, '');
+          if (currentPanel()) $('#shortcut-result').textContent = String(error).replace(/^Error: /, '');
         }
       });
     };
@@ -124,8 +126,14 @@ export class SettingsPanel {
     // read-only recorder while the user has explicitly selected Record.
     const recordButton = $('#shortcut-record');
     let stopRecording: (() => void) | undefined;
+    recordButton.onmousedown = event => {
+      if (stopRecording) event.preventDefault();
+    };
     recordButton.onclick = () => {
-      if (stopRecording) return;
+      if (stopRecording) {
+        if (!shortcutInput.hasAttribute('aria-busy')) stopRecording();
+        return;
+      }
       const recorder = mountShortcutRecorder({
         control: shortcutInput, initialShortcut: shortcutInput.value,
         status: $('#shortcut-result'), t, apply: applyMainShortcut,
@@ -150,6 +158,7 @@ export class SettingsPanel {
 
     const capBtn = $('#capture-shortcut-record') as HTMLButtonElement;
     const capStatus = $('#capture-shortcut-result');
+    const clearCapture = $<HTMLButtonElement>('#capture-shortcut-clear');
     const capInitial = this.preferences.info?.capture_shortcut || this.preferences.settings.capture_shortcut || '—';
     const captureRecorder = mountShortcutRecorder({
       control: capBtn,
@@ -158,20 +167,32 @@ export class SettingsPanel {
       t,
       apply: async value => {
         if (!this.actions.bridge.captureShortcut) throw new Error('unavailable');
-        const saved = await this.actions.bridge.captureShortcut(value);
+        clearCapture.disabled = true;
+        let saved: string;
+        try {
+          saved = await this.actions.bridge.captureShortcut(value);
+        } finally {
+          if (currentPanel()) clearCapture.disabled = false;
+        }
         this.preferences.settings!.capture_shortcut = saved;
         if (this.preferences.info) { this.preferences.info.capture_shortcut = saved; this.preferences.info.capture_shortcut_error = null; }
         return saved || '—';
       },
     });
     this.host.onPanelClose(() => captureRecorder.destroy());
-    $('#capture-shortcut-clear').onclick = () => void this.actions.perform(async () => {
-      if (!this.actions.bridge.captureShortcut) return;
-      await this.actions.bridge.captureShortcut('');
-      this.preferences.settings!.capture_shortcut = '';
-      if (this.preferences.info) this.preferences.info.capture_shortcut = '';
-      capBtn.textContent = '—';
-      capStatus.textContent = '';
+    clearCapture.onclick = () => void this.actions.perform(async () => {
+      if (!this.actions.bridge.captureShortcut || capBtn.hasAttribute('aria-busy')) return;
+      capBtn.disabled = true;
+      try {
+        await this.actions.bridge.captureShortcut('');
+        this.preferences.settings!.capture_shortcut = '';
+        if (this.preferences.info) this.preferences.info.capture_shortcut = '';
+        if (!currentPanel()) return;
+        captureRecorder.setValue('—');
+        capStatus.textContent = '';
+      } finally {
+        if (currentPanel()) capBtn.disabled = false;
+      }
     });
 
     $('#btn-backup').onclick = () => void this.maintenance.runHotBackup();

@@ -231,3 +231,70 @@ test('Zero horizontal overflow at 300x320 minimum viewport across editor, Find/R
   await expect(page.locator('#panel')).toBeVisible();
   await checkNoOverflow('settings-panel');
 });
+
+test('shortcut capture owns its chord, and recall closes the command palette', async ({ page }) => {
+  await menu(page, '#settings');
+  const record = page.locator('#shortcut-record');
+  await record.click();
+  await record.click();
+  await expect(page.locator('#shortcut-input')).toBeEditable();
+  await record.click();
+  await page.keyboard.press('Control+Shift+P');
+  await expect(page.locator('#shortcut-input')).toHaveValue('Ctrl+Shift+P');
+  await expect(page.locator('dialog[open]')).toHaveCount(1);
+  await page.keyboard.press('Control+n');
+  await expect(page.locator('#panel')).toBeVisible();
+  await page.locator('#panel-close').click();
+  await page.keyboard.press('Control+Shift+P');
+  await page.keyboard.press('Control+p');
+  await expect(page.getByRole('combobox')).toBeFocused();
+  await page.evaluate(() => (window as any).__test.emit('focus-editor', 1));
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+  await expect(page.locator('#editor')).toBeFocused();
+});
+
+test('emptying filtered Trash confirms and removes the full set', async ({ page }) => {
+  for (const title of ['shown', 'other']) {
+    await page.locator('#editor').fill(title);
+    await saved(page);
+    await menu(page, '#delete');
+    await expect(page.locator('#editor')).toHaveValue('');
+  }
+  await menu(page, '#trash');
+  await page.locator('#search').fill('shown');
+  await expect(page.locator('.note-row')).toHaveCount(1);
+  await page.locator('#empty-trash').click();
+  await expect(page.locator('#panel-notice')).toContainText('（2）');
+  await page.locator('#panel-notice button.danger').click();
+  await expect(page.locator('.note-row')).toHaveCount(0);
+  await page.locator('#search').fill('');
+  await expect(page.locator('#empty-trash')).toBeHidden();
+  const trash = await page.request.post('/__test/data', { data: { type: 'list_notes', deleted: true, query: '' } });
+  expect((await trash.json()).value).toEqual([]);
+});
+
+test('Escape in the editor dismisses Find and keeps the same editing surface and selection', async ({ page }) => {
+  const editor = page.locator('#editor');
+  await editor.fill('first line\nsecond line');
+  await saved(page);
+  await editor.press('Control+f');
+  await expect(page.locator('.jot-find-bar')).toBeVisible();
+  await editor.focus();
+  await editor.evaluate((input: HTMLTextAreaElement) => input.setSelectionRange(6, 10));
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.jot-find-bar')).toBeHidden();
+  await expect(editor).toBeFocused();
+  expect(await editor.evaluate((input: HTMLTextAreaElement) => [input.selectionStart, input.selectionEnd])).toEqual([6, 10]);
+});
+
+test('command palette backdrop click returns focus without starting a window drag', async ({ page }) => {
+  await page.keyboard.press('Control+Shift+P');
+  const dialog = page.locator('dialog[open]');
+  await expect(dialog).toHaveCount(1);
+  const box = await dialog.boundingBox();
+  expect(box!.x).toBeGreaterThan(0);
+  await page.mouse.click(box!.x / 2, box!.y + box!.height / 2);
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('#editor')).toBeFocused();
+  expect(await page.evaluate(() => (window as any).__test.actions)).not.toContain('drag');
+});

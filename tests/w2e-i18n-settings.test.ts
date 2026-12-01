@@ -82,6 +82,10 @@ describe('shortcut normalization', () => {
   it.each<[ShortcutKeyLike, string]>([
     [{ key: 'т', code: 'KeyN', ctrlKey: true, altKey: true, shiftKey: true }, 'Ctrl+Alt+Shift+N'],
     [{ key: 'F9', code: 'F9', ctrlKey: true, shiftKey: true }, 'Ctrl+Shift+F9'],
+    [{ key: 'F13', ctrlKey: true }, 'Ctrl+F13'],
+    [{ key: 'F24', altKey: true }, 'Alt+F24'],
+    [{ key: '0', code: 'Numpad0', ctrlKey: true }, 'Ctrl+Numpad0'],
+    [{ key: 'PageUp', code: 'Numpad9', altKey: true }, 'Alt+Numpad9'],
     [{ key: ' ', code: 'Space', altKey: true }, 'Alt+Space'],
     [{ key: '&', code: 'Digit1', ctrlKey: true, altKey: true }, 'Ctrl+Alt+1'],
     [{ key: '%', code: 'Digit5', ctrlKey: true, shiftKey: true }, 'Ctrl+Shift+5'],
@@ -137,6 +141,17 @@ describe('shortcut recorder binding', () => {
     expect(apply).not.toHaveBeenCalled();
   });
 
+  it('restores the externally cleared capture binding on blur and Escape', () => {
+    const { control, recorder, key } = mount(vi.fn());
+    recorder.setValue('—');
+    control.dispatchEvent(new Event('click'));
+    key({ key: 'Escape' });
+    expect(control.textContent).toBe('—');
+    control.dispatchEvent(new Event('click'));
+    control.dispatchEvent(new Event('blur'));
+    expect(control.textContent).toBe('—');
+  });
+
   it('serializes registration and rolls a conflict back to the last accepted value', async () => {
     let resolve!: (accepted: string) => void;
     const apply = vi.fn<(shortcut: string) => Promise<string>>()
@@ -170,6 +185,7 @@ describe('editor font zoom', () => {
   it('rounds to CSS pixels, clamps bounds, and resets from either limit', () => {
     expect([DEFAULT_FONT_SIZE, MIN_FONT_SIZE, MAX_FONT_SIZE, FONT_STEP]).toEqual([16, 12, 28, 1]);
     expect([8, 16.6, 60, NaN].map(clampFontSize)).toEqual([12, 17, 28, 16]);
+    expect([Infinity, -Infinity].map(clampFontSize)).toEqual([16, 16]);
     expect(zoomStep(16, 'in')).toBe(17);
     expect(zoomStep(16, 'out')).toBe(15);
     expect(zoomStep(28, 'in')).toBe(28);

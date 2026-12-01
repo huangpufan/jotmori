@@ -55,10 +55,14 @@ export function formatShortcutFromEvent(e: ShortcutKeyLike): ShortcutResult {
   if (/^Key[A-Z]$/.test(main)) main = main.slice(3);
   else if (/^Digit[0-9]$/.test(main)) main = main.slice(5);
   else if (/^[a-z0-9]$/i.test(main)) main = main.toUpperCase();
-  else if (!namedCodes.has(main) && !/^F([1-9]|1[0-2])$/.test(main)) {
+  else if (!namedCodes.has(main) && !/^(?:F(?:[1-9]|1\d|2[0-4])|Numpad\d)$/.test(main)) {
     return { status: 'invalid', reason: 'unsupported_key' };
   }
   return { status: 'ok', shortcut: [...held, main].join('+') };
+}
+
+export function isRecordingShortcut() {
+  return !!document.activeElement?.matches('.shortcut-recorder.recording, .shortcut-recorder[aria-busy]');
 }
 
 export interface ShortcutRecorderOptions {
@@ -179,6 +183,11 @@ export function mountShortcutRecorder({ control, initialShortcut, apply, status,
   preview(working);
   return {
     cancel,
+    setValue(next: string) {
+      working = next;
+      cancel();
+      if (phase === 'idle') preview(next);
+    },
     destroy() {
       cancel();
       listeners.abort();

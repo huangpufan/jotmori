@@ -88,6 +88,7 @@ export class CommandPalette<Extra extends string = never> {
   private keyboard = (event: KeyboardEvent) => {
     if (event.isComposing || !event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey ||
         event.key.toLowerCase() !== 'p') return;
+    if (!this.canOpen()) return;
     // The host also binds Ctrl+P on document. Claim only this exact chord.
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -95,9 +96,9 @@ export class CommandPalette<Extra extends string = never> {
   };
 
   constructor(root: HTMLElement, private registry: CommandRegistry<Extra>, locale: Locale = 'zh',
-    private onError?: (error: unknown) => void) {
+    private onError?: (error: unknown) => void, private canOpen = () => true, onClose = () => {}) {
     this.locale = locale;
-    this.view = new PaletteDialog(root, locale === 'zh' ? '命令面板' : 'Command palette', () => this.render(), () => {});
+    this.view = new PaletteDialog(root, locale === 'zh' ? '命令面板' : 'Command palette', () => this.render(), onClose);
     document.addEventListener('keydown', this.keyboard, { capture: true, signal: this.listeners.signal });
   }
 
@@ -106,6 +107,7 @@ export class CommandPalette<Extra extends string = never> {
   }
 
   open(locale = this.locale) {
+    if (!this.canOpen() || this.isOpen()) return;
     this.locale = locale;
     const title = locale === 'zh' ? '命令面板' : 'Command palette';
     this.view.dialog.querySelector('h1')!.textContent = title;

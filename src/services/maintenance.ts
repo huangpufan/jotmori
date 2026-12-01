@@ -1,10 +1,11 @@
-import type { NoteActions } from '../shell/note-actions';
+import { checkpointOrSaveSelection, type NoteActions } from '../shell/note-actions';
 import type { NoteSession } from '../session';
 import type { Note, ImportConflictPolicy, ImportInput, ImportReport, IntegrityReport, VacuumReport } from '../types';
+import type { ModalHost } from '../ui/modal-host';
 import { $ } from '../ui/dom';
 
 export class MaintenanceService {
-  constructor(private actions: NoteActions, private syncEditor: (session: NoteSession) => void) {}
+  constructor(private actions: NoteActions, private host: ModalHost, private syncEditor: (session: NoteSession) => void) {}
 
   bindImport(signal: AbortSignal) {
     const fileInput = $('#import-file-input') as HTMLInputElement;
@@ -85,36 +86,59 @@ export class MaintenanceService {
   }
 
   async runCaptureClipboard() {
-    if (!this.actions.bridge.captureClipboard) return;
-    try {
+    await this.actions.perform(async () => {
+      if (!this.actions.bridge.captureClipboard) return;
+      await this.flushCurrentEdits();
       const res = await this.actions.bridge.captureClipboard();
       this.receiveScratchpad(res.note);
       if (this.actions.current?.note.id !== res.note.id || (this.actions.current.saved && !this.actions.composing)) {
         this.actions.notice(this.actions.i18n.t('checkpointSaved'));
       }
-    } catch (e) {
-      this.actions.notice(String(e));
-    }
+    });
   }
 
   async importFileObjects(files: File[], policy: ImportConflictPolicy) {
     const t = this.actions.i18n.t;
-    try {
-      const inputs: ImportInput[] = await Promise.all(
-        files.map(async file => ({ filename: file.name, content: await file.text() })),
-      );
-      const report = await this.actions.bridge.data<ImportReport>({ type: 'import_files', files: inputs, policy });
-      this.actions.notice(t('importSuccess', { count: report.imported_ids.length + report.overwritten }));
-      if (report.imported_ids[0]) await this.actions.switchNote(report.imported_ids[0]);
-    } catch (e) {
-      this.actions.notice(t('importFailed', { error: String(e) }));
-    }
+    await this.actions.perform(async () => {
+      let report: ImportReport;
+      try {
+        const inputs: ImportInput[] = await Promise.all(
+          files.map(async file => ({ filename: file.name, content: await file.text() })),
+        );
+        if (this.actions.current) await checkpointOrSaveSelection(this.actions.current, 'switch');
+        if (policy === 'overwrite_by_title') await this.actions.sessions.checkpointDirty('switch');
+        report = await this.actions.bridge.data<ImportReport>({ type: 'import_files', files: inputs, policy });
+      } catch (error) {
+        throw new Error(t('importFailed', { error: String(error) }));
+      }
+      const id = report.imported_ids[0];
+      if (id) {
+        // Keep activation inside the same mutation, including when quit is queued.
+        if (policy === 'overwrite_by_title') {
+          for (const other of new Set(report.imported_ids.slice(1))) {
+            if (other === id) continue;
+            const active = this.actions.current;
+            if (other === active?.note.id) {
+              active.acceptRestored(await this.actions.bridge.data<Note>({ type: 'get_note', id: other }));
+              this.syncEditor(active);
+            } else this.actions.sessions.delete(other);
+          }
+        }
+        const note = await this.actions.bridge.data<Note>({ type: 'get_note', id });
+        await this.actions.bridge.data({ type: 'set_active', id });
+        this.host.closeAll();
+        this.actions.activate(note);
+      }
+      this.actions.notice(t('importSuccess', { count: report.imported_ids.length }));
+    });
   }
 
   async runIntegrityCheck() {
+    const currentPanel = this.host.panelScope();
     await this.actions.perform(async () => {
-      const result = $('#maintenance-result');
       const report = await this.actions.bridge.data<IntegrityReport & { ok?: boolean; quick_check_ok?: boolean }>({ type: 'integrity_check' });
+      const result = currentPanel() && $('#maintenance-result');
+      if (!result) return;
       // Older hosts return the raw PRAGMA text and FK flag only.
       const quick = report.quick_check === 'ok';
       const ok = Boolean((report.ok ?? quick) && (report.quick_check_ok ?? quick) && quick && report.foreign_key_ok);
@@ -123,10 +147,12 @@ export class MaintenanceService {
   }
 
   async runVacuum() {
+    const currentPanel = this.host.panelScope();
     await this.actions.perform(async () => {
-      const result = $('#maintenance-result');
       await this.flushCurrentEdits();
       const rep = await this.actions.bridge.data<VacuumReport>({ type: 'vacuum' });
+      const result = currentPanel() && $('#maintenance-result');
+      if (!result) return;
       result.textContent = `${this.actions.i18n.t('vacuumSuccess')} (${(rep.before_bytes / 1024).toFixed(1)} KB -> ${(rep.after_bytes / 1024).toFixed(1)} KB)`;
     });
   }

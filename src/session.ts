@@ -16,7 +16,8 @@ export class NoteSession {
   private idleTimer?: ReturnType<typeof setTimeout>;
   private intervalTimer?: ReturnType<typeof setTimeout>;
   private timerGeneration = 0;
-  constructor(note: Note, private data: Data, private changed: () => void, existingHistory?: EditHistory) {
+  constructor(note: Note, private data: Data, private changed: () => void, existingHistory?: EditHistory,
+    private readonly restoresAreSnapshotted = false) {
     this.note = { ...note };
     this.history = existingHistory ?? new EditHistory();
     this.metrics.set(note.content);
@@ -37,6 +38,16 @@ export class NoteSession {
     this.dirtySnapshot = true;
     this.note.content = text; this.selection = selection; this.note.revision++; this.note.updated_at = Date.now();
     this.error = ''; void this.submit(); this.schedule();
+  }
+  stepHistory(redo: boolean) {
+    const next = redo ? this.history.redo(this.state) : this.history.undo(this.state);
+    if (!next) return null;
+    // EditHistory returns the selection and moves its exact (possibly coalesced)
+    // replacement to the opposite stack. Use it without diffing the note again.
+    const change = (redo ? this.history['undoStack'] : this.history['redoStack']).at(-1)!;
+    const delta = redo ? change : { at: change.at, removed: change.inserted, inserted: change.removed };
+    this.edit(next.text, next.selection, delta);
+    return next;
   }
   submit(): Promise<void> {
     const revision = this.note.revision;
@@ -75,12 +86,13 @@ export class NoteSession {
     this.cancelTimers();
     await this.flush(); await this.snapshot(reason);
   }
-  acceptRestored(note: Note) {
+  acceptRestored(note: Note, alreadySnapshotted = this.restoresAreSnapshotted) {
     if (note.id !== this.note.id) throw new Error('Note identity mismatch during restore');
     const selection: Selection = { start: note.selection_start, end: note.selection_end, direction: 'none' };
     this.history.record(this.state, { text: note.content, selection }, 'restore');
     this.history.breakGroup(); this.note = { ...note }; this.selection = selection;
-    this.metrics.set(note.content); this.dirtySnapshot = true;
+    this.cancelTimers();
+    this.metrics.set(note.content); this.dirtySnapshot = !alreadySnapshotted;
     this.acknowledged = note.revision; this.error = ''; this.versionError = ''; this.changed();
   }
   private schedule() {

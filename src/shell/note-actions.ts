@@ -28,18 +28,29 @@ export async function checkpointOrSaveSelection(session: NoteSession, reason: st
 export async function navigateToNote(transitions: ActiveNoteTransitionOwner, actions: NoteActions,
   modals: ModalHost, id: string, target: SelectionTarget | undefined, kind: TransitionKind,
   searchContext?: { revision: number; query: string }) {
+  let prepared: { session: NoteSession; revision: number; selection: SelectionTarget } | undefined;
   await transitions.transition(
     { kind, noteId: id, selection: target, expectedRevision: searchContext?.revision },
     {
       beforeRead: async () => {
-        if (actions.current) await checkpointOrSaveSelection(actions.current, 'switch');
+        const session = actions.current;
+        if (!session) return;
+        await checkpointOrSaveSelection(session, 'switch');
+        prepared = { session, revision: session.note.revision, selection: { ...session.selection } };
       },
       resolve: async () => {
-        return actions.sessions.get(id)?.note ?? await actions.bridge.data<Note>({ type: 'get_note', id });
+        const cached = actions.sessions.get(id);
+        if (cached && (!searchContext || cached.note.revision >= searchContext.revision || cached.needsCheckpoint)) {
+          return cached.note;
+        }
+        return actions.bridge.data<Note>({ type: 'get_note', id });
       },
       commit: async (note, ctx) => {
-        if (actions.current && actions.current.note.id !== note.id) {
-          await checkpointOrSaveSelection(actions.current, 'switch');
+        const session = actions.current;
+        if (session && (session !== prepared?.session || session.needsCheckpoint ||
+            session.note.revision !== prepared.revision || session.selection.start !== prepared.selection.start ||
+            session.selection.end !== prepared.selection.end)) {
+          await checkpointOrSaveSelection(session, 'switch');
         }
         if (!ctx.isCurrent()) return;
         await actions.bridge.data({ type: 'set_active', id: note.id });

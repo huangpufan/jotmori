@@ -44,6 +44,7 @@ export class EditorBridge {
       this.composing = true; this.compositionBefore = this.actions.readState(); this.actions.current?.history.breakGroup(); this.actions.renderStatus();
     }, { signal });
     this.textarea.addEventListener('compositionend', () => {
+      if (!this.composing) return;
       this.composing = false;
       if (this.actions.current) {
         const after = this.actions.readState();
@@ -90,10 +91,9 @@ export class EditorBridge {
 
   undo(redo: boolean) {
     if (!this.actions.current || this.actions.busy || this.composing) return;
-    const next = redo ? this.actions.current.history.redo(this.actions.current.state) : this.actions.current.history.undo(this.actions.current.state);
+    const next = this.actions.current.stepHistory(redo);
     if (!next) return;
     this.markdown.restoreHistory(next.text, next.selection);
-    this.actions.current.edit(next.text, next.selection);
     this.actions.focusEditor();
     this.actions.renderStatus();
   }
@@ -115,8 +115,17 @@ export class EditorBridge {
 
   private async finishComposition() {
     if (!this.composing) return;
+    // Blur commits the IME's displayed value. If WebView drops its end event,
+    // settle both Markdown and session listeners against that same field once.
     const done = new Promise<void>(resolve => { this.compositionDone = resolve; });
-    this.textarea.blur();
-    await done;
+    const timer = setTimeout(() => {
+      if (this.composing) this.textarea.dispatchEvent(new Event('compositionend', { bubbles: true }));
+    }, 1500);
+    try {
+      this.textarea.blur();
+      await done;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
