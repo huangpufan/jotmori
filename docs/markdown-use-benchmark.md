@@ -30,10 +30,10 @@
 
 Windows 验证通过 CDP 在隐藏的 Tauri QA 窗口里发送鼠标和键盘事件，使用独立数据库、WebView2 用户目录和便签。QA 宿主关闭了启动时的全局快捷键、自启动配置和托盘注册。已核对 WebView2 实际加载的 JS、CSS 与安装包内的资源 SHA-256 一致。剪贴板内容在独立 Chromium 中读写；此次 Windows 桌面验证覆盖 WebView2 内的编辑交互，物理鼠标、系统中文输入法候选窗及系统剪贴板留待现场验证。
 
-- 固定套件的各用例、源文件指纹和失败附件见[基线记录](../artifacts/markdown-benchmark/0.1.2/baseline-browser/receipt.json)与[候选记录](../artifacts/markdown-benchmark/0.1.2/candidate-browser/receipt.json)。
-- 种子、完整输入路线和执行到的步骤见[探索运行](../artifacts/markdown-benchmark/0.1.2/exploration-browser/playwright.json)。[首次探索汇总](../artifacts/markdown-benchmark/0.1.2/exploration-browser/receipt.json) · [相同种子的完整复跑](../artifacts/markdown-benchmark/0.1.2/exploration-replay/receipt.json)
-- Windows 的同名场景可从两次旧版运行逐条对照候选结果。[基线 24 项](../artifacts/markdown-benchmark/0.1.2/native-old/playwright.json) · [基线追加 3 项](../artifacts/markdown-benchmark/0.1.2/native-old-extra/playwright.json) · [候选 27 项](../artifacts/markdown-benchmark/0.1.2/native-new/playwright.json)
-- 窗口、构建和安装包的对应关系见[运行时资源摘要](../artifacts/markdown-benchmark/0.1.2/native-new/status-final.json)、[打包核验](../artifacts/markdown-benchmark/0.1.2/release.json)和[QA 宿主差异](../artifacts/markdown-benchmark/0.1.2/qa-host.patch)。
+- 固定套件的各用例、源文件指纹和失败附件见 `artifacts/markdown-benchmark/0.1.2/baseline-browser/receipt.json` 与 `artifacts/markdown-benchmark/0.1.2/candidate-browser/receipt.json`。
+- 种子、完整输入路线和执行到的步骤见 `artifacts/markdown-benchmark/0.1.2/exploration-browser/playwright.json`、`artifacts/markdown-benchmark/0.1.2/exploration-browser/receipt.json` 与 `artifacts/markdown-benchmark/0.1.2/exploration-replay/receipt.json`。
+- Windows 的同名场景可从两次旧版运行逐条对照候选结果：`artifacts/markdown-benchmark/0.1.2/native-old/playwright.json`、`artifacts/markdown-benchmark/0.1.2/native-old-extra/playwright.json` 与 `artifacts/markdown-benchmark/0.1.2/native-new/playwright.json`。
+- 窗口、构建和安装包的对应关系见 `artifacts/markdown-benchmark/0.1.2/native-new/status-final.json`、`artifacts/markdown-benchmark/0.1.2/release.json` 与 `artifacts/markdown-benchmark/0.1.2/qa-host.patch`。
 
 ## 重放与继续探索
 

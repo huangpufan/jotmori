@@ -28,7 +28,7 @@ test -s "$batch/payload/jotmori.exe"
 wslpath -w "$batch"
 ```
 
-保留最后输出的两个 SHA-256 和目录。安装器、包内主程序分别比对；Tauri 可能在打包时写入格式标记。同一版本重编后文件名会相同，已发布版本的哈希仅适用于对应发行物。[历史核验](../docs/verification.md#检查中发现并修正的问题)
+保留最后输出的两个 SHA-256 和目录。安装器、包内主程序分别比对；Tauri 可能在打包时写入格式标记。同一版本重编后文件名会相同，已发布版本的哈希仅适用于对应发行物。[历史核验](../docs/verification-history.md)
 
 **构建报错指向旧 QA 目录时。** 若 permissions 文件缺失或构建输出仍引用 `/tmp/jotmori-qa-target`，先查绝对路径来自哪个缓存。确认该 QA 构建已经结束、目录确为可再生缓存，再从仓库根目录执行下列步骤。移动旧缓存使 Cargo 重建，保留原目录供排错。仅发现旧字符串而构建成功时，无须清理。
 
@@ -102,7 +102,7 @@ PY
 printf 'WSL 发行版：%s\n批目录（Linux 路径）：%s\n' "$WSL_DISTRO_NAME" "$batch"
 ```
 
-**3. 保存退出、静默升级、重启读回。** 先在原窗口确认已保存，通过托盘「退出」。关闭窗口通常只会隐藏；若保存失败，回到原窗口处理。然后在当前用户的 Windows PowerShell 一次执行下方整个脚本块，输入同一批的目录和两份哈希。原数据目录、安装路径或进程身份异常时，先核清。数据副本保存在当前用户的本地目录。
+**3. 校验收音状态、静默升级、重启读回。** 用户于 2026-12-02 明确规则：**「以后只要没有正在收音，都要直接升级」**。先检查 Windows 是否正在使用麦克风/收音（`HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone` 下是否存在 `LastUsedTimeStop -eq 0`）。若**未在收音**，直接执行升级：先将 `%LOCALAPPDATA%\app.suishouji.desktop\notes.db*` 复制到临时 `before\` 目录并用 `verify.py` 校验完整性，再停止驻留的 `jotmori.exe`（若仍在运行），执行 `setup.exe /S` 静默覆盖安装，核对已安装的 `%LOCALAPPDATA%\Jotmori\jotmori.exe` SHA-256 与包内 `payload\jotmori.exe` 一致，重启 `jotmori.exe`，最后再用 `verify.py` 对比升级前后快照。仅当检测到正在收音或核验失败时才暂停等待。数据副本保存在当前用户的本地目录。
 
 ```powershell
 & {
