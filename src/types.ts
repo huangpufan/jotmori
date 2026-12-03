@@ -116,20 +116,41 @@ export interface PurgeReport {
 export type { HistorySearchResult, SearchHit, TagSummary };
 
 export type Request =
-  | { type: 'bootstrap' | 'create_note' | 'db_info' | 'list_tags' | 'integrity_check' | 'vacuum' }
+  | { type: 'bootstrap'; include_notes?: boolean }
+  | { type: 'create_note' | 'db_info' | 'list_tags' | 'integrity_check' | 'vacuum' }
   | { type: 'list_notes'; query: string; deleted: boolean }
-  | { type: 'search_notes'; query: string; deleted: boolean; tag?: string | null; starred_only?: boolean; limit?: number }
+  | {
+    type: 'search_notes';
+    query: string;
+    deleted: boolean;
+    tag?: string | null;
+    starred_only?: boolean;
+    limit?: number;
+    backlink_target?: string | null;
+    open_tasks_only?: boolean;
+    sort_by_title?: boolean;
+  }
   | { type: 'search_history'; query: string; limit?: number }
-  | { type: 'get_note' | 'set_active' | 'list_versions' | 'restore_note' | 'purge_note'; id: string }
+  | { type: 'get_note' | 'set_active' | 'list_versions' | 'restore_note'; id: string }
+  | { type: 'purge_note'; id: string; expected_deleted_at?: number }
   | { type: 'set_starred'; id: string; starred: boolean }
-  | { type: 'save_note'; id: string; content: string; revision: number; selection_start: number; selection_end: number }
+  | {
+    type: 'save_note';
+    id: string;
+    content: string;
+    revision: number;
+    selection_start: number;
+    selection_end: number;
+    base_revision?: number;
+    writer_id?: string;
+  }
   | { type: 'save_selection'; id: string; revision: number; selection_start: number; selection_end: number }
   | { type: 'snapshot'; id: string; revision: number | null; reason: string }
   | { type: 'get_version'; id: string; version_id: number }
   | { type: 'restore_version_as_new_note'; id: string; version_id: number }
   | { type: 'restore_version'; id: string; version_id: number; expected_revision: number }
   | { type: 'trash_note'; id: string; revision: number }
-  | { type: 'empty_trash'; expected_ids: string[] }
+  | { type: 'empty_trash'; expected_ids: string[]; expected_tokens?: Array<{ id: string; deleted_at: number }> }
   | { type: 'import_files'; files: ImportInput[]; policy: ImportConflictPolicy }
   | { type: 'append_scratchpad'; text: string }
   | { type: 'set_theme'; theme: Settings['theme'] }

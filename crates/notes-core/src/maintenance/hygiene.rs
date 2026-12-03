@@ -8,9 +8,19 @@ use super::{
     Result,
 };
 use crate::Note;
-use rusqlite::{params, Connection, TransactionBehavior};
-use serde::Serialize;
-use std::{collections::HashSet, fs, path::Path};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::Path,
+};
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct TrashToken {
+    pub id: String,
+    pub deleted_at: i64,
+}
 
 #[derive(Debug, Serialize)]
 pub struct IntegrityReport {
@@ -63,58 +73,105 @@ pub fn restore_version_as_new_note(
     Ok(note)
 }
 
-fn purge(conn: &Connection, ids: &HashSet<&str>) -> Result<PurgeReport> {
+fn purge(conn: &Connection, targets: &[(&str, Option<i64>)]) -> Result<PurgeReport> {
     let mut report = PurgeReport::default();
-    for id in ids {
-        let trashed: bool = conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM notes WHERE id=?1 AND deleted_at IS NOT NULL)",
-                [id],
-                |r| r.get(0),
-            )
-            .map_err(err)?;
-        if !trashed {
+    for &(id, expected_deleted_at) in targets {
+        let deleted_at: Option<i64> = conn
+            .query_row("SELECT deleted_at FROM notes WHERE id=?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(err)?
+            .flatten();
+        let Some(actual_deleted_at) = deleted_at else {
             return Err("便签不在回收站，请刷新后重试".into());
+        };
+        if let Some(expected) = expected_deleted_at {
+            if actual_deleted_at != expected {
+                return Err("回收站内容已更改，请重新确认".into());
+            }
         }
         report.purged_versions += conn
             .execute("DELETE FROM versions WHERE note_id=?1", [id])
             .map_err(err)?;
         report.purged_notes += conn
             .execute(
-                "DELETE FROM notes WHERE id=?1 AND deleted_at IS NOT NULL",
-                [id],
+                "DELETE FROM notes WHERE id=?1 AND deleted_at=?2",
+                params![id, actual_deleted_at],
             )
             .map_err(err)?;
     }
     Ok(report)
 }
 pub fn purge_trashed_note(conn: &mut Connection, id: &str) -> Result<PurgeReport> {
+    purge_trashed_note_checked(conn, id, None)
+}
+pub fn purge_trashed_note_checked(
+    conn: &mut Connection,
+    id: &str,
+    expected_deleted_at: Option<i64>,
+) -> Result<PurgeReport> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(err)?;
-    let report = purge(&tx, &HashSet::from([id]))?;
+    let report = purge(&tx, &[(id, expected_deleted_at)])?;
     tx.commit().map_err(err)?;
     Ok(report)
 }
 pub fn empty_trash(conn: &mut Connection, expected_ids: &[String]) -> Result<PurgeReport> {
+    empty_trash_checked(conn, expected_ids, None)
+}
+pub fn empty_trash_checked(
+    conn: &mut Connection,
+    expected_ids: &[String],
+    expected_tokens: Option<&[TrashToken]>,
+) -> Result<PurgeReport> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(err)?;
     let actual = tx
-        .prepare("SELECT id FROM notes WHERE deleted_at IS NOT NULL")
+        .prepare("SELECT id, deleted_at FROM notes WHERE deleted_at IS NOT NULL")
         .map_err(err)?
-        .query_map([], |r| r.get::<_, String>(0))
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
         .map_err(err)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(err)?;
+    if let Some(tokens) = expected_tokens {
+        let mut expected = HashMap::with_capacity(tokens.len());
+        for token in tokens {
+            if expected
+                .insert(token.id.as_str(), token.deleted_at)
+                .is_some()
+            {
+                return Err("回收站内容已更改，请重新确认".into());
+            }
+        }
+        if actual.len() != expected.len()
+            || actual
+                .iter()
+                .any(|(id, ts)| expected.get(id.as_str()) != Some(ts))
+        {
+            return Err("回收站内容已更改，请重新确认".into());
+        }
+        let targets: Vec<(&str, Option<i64>)> = tokens
+            .iter()
+            .map(|t| (t.id.as_str(), Some(t.deleted_at)))
+            .collect();
+        let report = purge(&tx, &targets)?;
+        tx.commit().map_err(err)?;
+        return Ok(report);
+    }
     let expected = expected_ids
         .iter()
         .map(String::as_str)
         .collect::<HashSet<_>>();
-    if actual.len() != expected.len() || actual.iter().any(|id| !expected.contains(id.as_str())) {
+    if actual.len() != expected.len()
+        || actual.iter().any(|(id, _)| !expected.contains(id.as_str()))
+    {
         return Err("回收站内容已更改，请重新确认".into());
     }
-    let report = purge(&tx, &expected)?;
+    let targets: Vec<(&str, Option<i64>)> = expected.into_iter().map(|id| (id, None)).collect();
+    let report = purge(&tx, &targets)?;
     tx.commit().map_err(err)?;
     Ok(report)
 }

@@ -82,7 +82,10 @@ pub struct Geometry {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    Bootstrap,
+    Bootstrap {
+        #[serde(default)]
+        include_notes: Option<bool>,
+    },
     DbInfo,
     ListNotes {
         query: String,
@@ -98,6 +101,10 @@ pub enum Request {
         revision: i64,
         selection_start: i64,
         selection_end: i64,
+        #[serde(default)]
+        base_revision: Option<i64>,
+        #[serde(default)]
+        writer_id: Option<String>,
     },
     SaveSelection {
         id: String,
@@ -154,6 +161,12 @@ pub enum Request {
         starred_only: bool,
         #[serde(default)]
         limit: Option<usize>,
+        #[serde(default)]
+        backlink_target: Option<String>,
+        #[serde(default)]
+        open_tasks_only: bool,
+        #[serde(default)]
+        sort_by_title: bool,
     },
     ListTags,
     SearchHistory {
@@ -167,9 +180,13 @@ pub enum Request {
     },
     PurgeNote {
         id: String,
+        #[serde(default)]
+        expected_deleted_at: Option<i64>,
     },
     EmptyTrash {
         expected_ids: Vec<String>,
+        #[serde(default)]
+        expected_tokens: Option<Vec<crate::maintenance::TrashToken>>,
     },
     ImportFiles {
         files: Vec<crate::maintenance::ImportInput>,
@@ -185,6 +202,7 @@ pub enum Request {
 pub struct Store {
     path: PathBuf,
     conn: Connection,
+    last_writer: HashMap<String, (i64, Option<String>)>,
 }
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
@@ -202,6 +220,7 @@ impl Store {
         Ok(Self {
             path: path.to_path_buf(),
             conn,
+            last_writer: HashMap::new(),
         })
     }
     pub fn conn(&self) -> &Connection {
@@ -234,9 +253,41 @@ impl Store {
                 "sqlite_version": self.sqlite_version()?,
                 "schema_version": crate::schema::version(&self.conn)?,
             })),
-            Request::Bootstrap => {
-                let mut notes = self.list("", false)?;
+            Request::Bootstrap { include_notes } => {
                 let mut settings = self.settings()?;
+                if include_notes == Some(false) {
+                    let active = if !settings.active_id.is_empty() {
+                        read_note_optional(&self.conn, &settings.active_id)?
+                            .filter(|n| n.deleted_at.is_none())
+                    } else {
+                        None
+                    };
+                    let active = match active {
+                        Some(n) => n,
+                        None => {
+                            let top_id: Option<String> = self
+                                .conn
+                                .query_row(
+                                    "SELECT id FROM notes WHERE deleted_at IS NULL ORDER BY starred DESC, updated_at DESC, id LIMIT 1",
+                                    [],
+                                    |r| r.get(0),
+                                )
+                                .optional()
+                                .map_err(db_error)?;
+                            match top_id {
+                                Some(id) => {
+                                    let note = self.get(&id)?;
+                                    self.set_setting("active_id", &note.id)?;
+                                    note
+                                }
+                                None => self.create()?,
+                            }
+                        }
+                    };
+                    settings.active_id.clone_from(&active.id);
+                    return Ok(json!({"notes": Vec::<Summary>::new(), "active": active, "settings": settings}));
+                }
+                let mut notes = self.list("", false)?;
                 let active = if notes.iter().any(|n| n.id == settings.active_id) {
                     self.get(&settings.active_id)?
                 } else if let Some(n) = notes.first() {
@@ -268,7 +319,17 @@ impl Store {
                 revision,
                 selection_start,
                 selection_end,
-            } => self.save(&id, &content, revision, selection_start, selection_end),
+                base_revision,
+                writer_id,
+            } => self.save_checked(
+                &id,
+                &content,
+                revision,
+                selection_start,
+                selection_end,
+                base_revision,
+                writer_id.as_deref(),
+            ),
             Request::SaveSelection {
                 id,
                 revision,
@@ -322,17 +383,10 @@ impl Store {
                 tx.commit().map_err(db_error)?;
                 Ok(json!({"inserted": inserted}))
             }
-            Request::ListVersions { id } => {
-                self.get(&id)?;
-                let mut stmt = self.conn.prepare("SELECT id,note_id,substr(content,1,120),created_at,reason FROM versions WHERE note_id=?1 ORDER BY id DESC").map_err(db_error)?;
-                let rows = stmt
-                    .query_map([id], read_version)
-                    .map_err(db_error)?
-                    .collect::<std::result::Result<Vec<_>, _>>()
-                    .map_err(db_error)?;
-                Ok(json!(rows))
+            Request::ListVersions { id } => Ok(json!(list_versions(&self.conn, &id)?)),
+            Request::GetVersion { id, version_id } => {
+                Ok(json!(get_version(&self.conn, &id, version_id)?))
             }
-            Request::GetVersion { id, version_id } => Ok(json!(self.version(&id, version_id)?)),
             Request::RestoreVersion {
                 id,
                 version_id,
@@ -364,16 +418,34 @@ impl Store {
                 .map_err(db_error)?;
                 snapshot(&tx, &note, "restore")?;
                 tx.commit().map_err(db_error)?;
+                self.last_writer.insert(id, (note.revision, None));
                 Ok(json!(note))
             }
             Request::TrashNote { id, revision } => {
                 let tx = self.conn.transaction().map_err(db_error)?;
                 let note = read_note(&tx, &id)?;
                 require_revision(&note, revision)?;
+                let prev_seq: i64 = tx
+                    .query_row(
+                        "SELECT value FROM settings WHERE key='trash_seq'",
+                        [],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()
+                    .map_err(db_error)?
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .unwrap_or(0);
+                let deleted_at = now().max(note.updated_at + 1).max(prev_seq + 1);
+                tx.execute(
+                    "INSERT INTO settings(key,value) VALUES('trash_seq',?1)
+                     ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    [deleted_at.to_string()],
+                )
+                .map_err(db_error)?;
                 snapshot(&tx, &note, "delete")?;
                 tx.execute(
                     "UPDATE notes SET deleted_at=?1 WHERE id=?2",
-                    params![now(), id],
+                    params![deleted_at, id],
                 )
                 .map_err(db_error)?;
                 let next_id: Option<String> = tx.query_row(
@@ -432,6 +504,9 @@ impl Store {
                 tag,
                 starred_only,
                 limit,
+                backlink_target,
+                open_tasks_only,
+                sort_by_title,
             } => {
                 let params = crate::search::SearchParams {
                     query,
@@ -439,6 +514,9 @@ impl Store {
                     tag,
                     starred_only,
                     limit,
+                    backlink_target,
+                    open_tasks_only,
+                    sort_by_title,
                 };
                 Ok(json!(crate::search::search_notes(&self.conn, &params)?))
             }
@@ -457,19 +535,29 @@ impl Store {
                 )?;
                 Ok(json!(note))
             }
-            Request::PurgeNote { id } => Ok(json!(crate::maintenance::purge_trashed_note(
+            Request::PurgeNote {
+                id,
+                expected_deleted_at,
+            } => Ok(json!(crate::maintenance::purge_trashed_note_checked(
                 &mut self.conn,
-                &id
+                &id,
+                expected_deleted_at
             )?)),
-            Request::EmptyTrash { expected_ids } => Ok(json!(crate::maintenance::empty_trash(
+            Request::EmptyTrash {
+                expected_ids,
+                expected_tokens,
+            } => Ok(json!(crate::maintenance::empty_trash_checked(
                 &mut self.conn,
-                &expected_ids
+                &expected_ids,
+                expected_tokens.as_deref()
             )?)),
-            Request::ImportFiles { files, policy } => Ok(json!(crate::maintenance::import_files(
-                &mut self.conn,
-                &files,
-                policy
-            )?)),
+            Request::ImportFiles { files, policy } => {
+                let report = crate::maintenance::import_files(&mut self.conn, &files, policy)?;
+                for id in &report.imported_ids {
+                    self.last_writer.remove(id);
+                }
+                Ok(json!(report))
+            }
             Request::IntegrityCheck => Ok(json!(crate::maintenance::integrity_check(
                 &self.conn, &self.path
             )?)),
@@ -506,6 +594,19 @@ impl Store {
         start: i64,
         end: i64,
     ) -> Result<Value> {
+        self.save_checked(id, content, revision, start, end, None, None)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_checked(
+        &mut self,
+        id: &str,
+        content: &str,
+        revision: i64,
+        start: i64,
+        end: i64,
+        base_revision: Option<i64>,
+        writer_id: Option<&str>,
+    ) -> Result<Value> {
         if !(1..=9_007_199_254_740_990).contains(&revision) {
             return Err("无效的修订编号".into());
         }
@@ -518,7 +619,17 @@ impl Store {
             if revision == note.revision && content != note.content {
                 return Err("修订冲突：同一修订不能保存不同的文字".into());
             }
-            return Ok(json!({"revision":note.revision,"committed":revision == note.revision}));
+            return Ok(json!({"revision":note.revision,"committed":revision == note.revision,"wrote":false}));
+        }
+        if let Some(base) = base_revision {
+            let same_writer = writer_id.is_some()
+                && self
+                    .last_writer
+                    .get(id)
+                    .is_some_and(|(rev, w)| *rev == note.revision && w.as_deref() == writer_id);
+            if note.revision > base && !same_writer {
+                return Err("修订冲突：正文已被其他操作更新".into());
+            }
         }
         let (start, end) = selection(content, start, end);
         // Selection-only changes do not reorder notes. Revisions still advance on undo back to identical text.
@@ -535,13 +646,17 @@ impl Store {
         )
         .map_err(db_error)?;
         tx.commit().map_err(db_error)?;
-        Ok(json!({"revision":revision,"committed":true}))
+        self.last_writer.insert(
+            id.to_string(),
+            (revision, writer_id.map(str::to_string)),
+        );
+        Ok(json!({"revision":revision,"committed":true,"wrote":true}))
     }
     pub fn list(&self, query: &str, deleted: bool) -> Result<Vec<Summary>> {
         list_notes(&self.conn, query, deleted)
     }
     pub fn version(&self, id: &str, version_id: i64) -> Result<Version> {
-        self.conn.query_row("SELECT id,note_id,content,created_at,reason FROM versions WHERE note_id=?1 AND id=?2",params![id,version_id],read_version).optional().map_err(db_error)?.ok_or_else(|| "找不到这个版本，可能已超出最近 200 个版本的保留范围".into())
+        get_version(&self.conn, id, version_id)
     }
     pub fn append_scratchpad(&mut self, clipped: &str) -> Result<Value> {
         let trimmed = clipped.trim();
@@ -608,6 +723,8 @@ impl Store {
         .map_err(db_error)?;
         snapshot(&tx, &note, "capture")?;
         tx.commit().map_err(db_error)?;
+        self.last_writer
+            .insert(note.id.clone(), (note.revision, None));
         Ok(json!({ "note": note, "created": created }))
     }
     pub fn settings(&self) -> Result<Settings> {
@@ -781,7 +898,7 @@ fn set_active(tx: &Transaction<'_>, id: &str) -> Result<()> {
     tx.execute("INSERT INTO settings(key,value) VALUES('active_id',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [id]).map_err(db_error)?;
     Ok(())
 }
-fn read_note(conn: &Connection, id: &str) -> Result<Note> {
+fn read_note_optional(conn: &Connection, id: &str) -> Result<Option<Note>> {
     conn.query_row(
         "SELECT id, content, revision, updated_at, deleted_at, selection_start, selection_end, starred
          FROM notes WHERE id=?1",
@@ -789,8 +906,44 @@ fn read_note(conn: &Connection, id: &str) -> Result<Note> {
             id: r.get(0)?, content: r.get(1)?, revision: r.get(2)?, updated_at: r.get(3)?,
             deleted_at: r.get(4)?, selection_start: r.get(5)?, selection_end: r.get(6)?, starred: r.get(7)?,
         }),
-    ).optional().map_err(db_error)?.ok_or_else(|| "找不到这篇便签".into())
+    ).optional().map_err(db_error)
 }
+fn read_note(conn: &Connection, id: &str) -> Result<Note> {
+    read_note_optional(conn, id)?.ok_or_else(|| "找不到这篇便签".into())
+}
+pub(crate) fn list_versions(conn: &Connection, id: &str) -> Result<Vec<Version>> {
+    let exists: bool = conn
+        .query_row("SELECT EXISTS(SELECT 1 FROM notes WHERE id=?1)", [id], |r| {
+            r.get(0)
+        })
+        .map_err(db_error)?;
+    if !exists {
+        return Err("找不到这篇便签".into());
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT id,note_id,substr(content,1,120),created_at,reason FROM versions WHERE note_id=?1 ORDER BY id DESC",
+        )
+        .map_err(db_error)?;
+    let rows = stmt
+        .query_map([id], read_version)
+        .map_err(db_error)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(db_error)?;
+    Ok(rows)
+}
+
+pub(crate) fn get_version(conn: &Connection, id: &str, version_id: i64) -> Result<Version> {
+    conn.query_row(
+        "SELECT id,note_id,content,created_at,reason FROM versions WHERE note_id=?1 AND id=?2",
+        params![id, version_id],
+        read_version,
+    )
+    .optional()
+    .map_err(db_error)?
+    .ok_or_else(|| "找不到这个版本，可能已超出最近 200 个版本的保留范围".into())
+}
+
 fn read_version(r: &rusqlite::Row<'_>) -> rusqlite::Result<Version> {
     Ok(Version {
         id: r.get(0)?,
@@ -869,7 +1022,11 @@ mod tests {
             )
             .unwrap();
         for _ in 0..2 {
-            let boot = store.dispatch(Request::Bootstrap).unwrap();
+            let boot = store
+                .dispatch(Request::Bootstrap {
+                    include_notes: None,
+                })
+                .unwrap();
             assert_eq!(boot["notes"].as_array().unwrap().len(), 1);
             let scans: Vec<_> = rx
                 .try_iter()

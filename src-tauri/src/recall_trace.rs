@@ -84,7 +84,12 @@ pub(super) async fn trace_save(
 ) -> super::Result<serde_json::Value> {
     let trace_id = trace.lock().ok().and_then(|t| t.active_id());
     let result = save.await?;
-    if result.get("committed").and_then(|v| v.as_bool()) == Some(true) {
+    let committed = result.get("committed").and_then(|v| v.as_bool()) == Some(true);
+    let wrote = result
+        .get("wrote")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    if committed && wrote {
         if let (Some(id), Ok(mut trace)) = (trace_id, trace.lock()) {
             trace.mark(id, RecallStage::SqliteCommit);
         }

@@ -68,13 +68,14 @@ fn record_snapshot(conn: &Connection, id: &str, reason: &str) -> Result<()> {
     Ok(())
 }
 
-fn has_title(content: &str) -> bool {
-    !content.split('\n').next().unwrap_or("").trim().is_empty()
+fn full_first_line(content: &str) -> &str {
+    content.split('\n').next().unwrap_or("").trim()
 }
 
 #[derive(Default)]
 struct LiveNotes<'a> {
     // The original conflict order is newest updated_at, then smallest id.
+    // Keyed by the complete trimmed first line (not the 80-char display title).
     titles: HashMap<String, (i64, String)>,
     exact: HashSet<&'a str>,
 }
@@ -89,26 +90,31 @@ impl<'a> LiveNotes<'a> {
         if files.is_empty() || matches!(policy, ImportConflictPolicy::CreateNew) {
             return Ok(index);
         }
-        // Borrow matching input bodies. The index never retains a copy of the database's bodies.
+        // Borrow matching input bodies and first lines so index memory stays O(|files|).
         let requested: HashSet<_> = files.iter().map(|f| f.content.as_str()).collect();
+        let requested_titles: HashSet<_> = files
+            .iter()
+            .map(|f| full_first_line(&f.content))
+            .filter(|t| !t.is_empty())
+            .collect();
         let mut stmt = conn
-            .prepare("SELECT id,title,updated_at,content FROM notes WHERE deleted_at IS NULL")
+            .prepare("SELECT id,updated_at,content FROM notes WHERE deleted_at IS NULL")
             .map_err(err)?;
         let mut rows = stmt.query([]).map_err(err)?;
         while let Some(row) = rows.next().map_err(err)? {
-            let body = row.get_ref(3).map_err(err)?.as_str().map_err(err)?;
+            let body = row.get_ref(2).map_err(err)?.as_str().map_err(err)?;
             if let Some(&matching) = requested.get(body) {
                 index.exact.insert(matching);
             }
-            if has_title(body) {
+            let title_key = full_first_line(body);
+            if !title_key.is_empty() && requested_titles.contains(title_key) {
                 let id: String = row.get(0).map_err(err)?;
-                let title: String = row.get(1).map_err(err)?;
-                let time: i64 = row.get(2).map_err(err)?;
-                let newer = index.titles.get(&title).is_none_or(|(prev, other)| {
+                let time: i64 = row.get(1).map_err(err)?;
+                let newer = index.titles.get(title_key).is_none_or(|(prev, other)| {
                     time > *prev || (time == *prev && id < *other)
                 });
                 if newer {
-                    index.titles.insert(title, (time, id));
+                    index.titles.insert(title_key.to_string(), (time, id));
                 }
             }
         }
@@ -135,8 +141,9 @@ pub fn import_files(
             return Err(format!("仅支持 .md 和 .txt：{}", file.filename));
         }
         let (title, preview) = compute_title_and_preview(&file.content);
-        let titled = has_title(&file.content);
-        let existing = live.titles.get(&title).filter(|_| titled);
+        let title_key = full_first_line(&file.content);
+        let titled = !title_key.is_empty();
+        let existing = live.titles.get(title_key).filter(|_| titled);
         let exact = live.exact.contains(file.content.as_str());
         match policy {
             ImportConflictPolicy::CreateNew => (),
@@ -182,7 +189,8 @@ pub fn import_files(
         if !matches!(policy, ImportConflictPolicy::CreateNew) {
             live.exact.insert(&file.content);
             if titled {
-                live.titles.insert(title, (note.updated_at, note.id.clone()));
+                live.titles
+                    .insert(title_key.to_string(), (note.updated_at, note.id.clone()));
             }
         }
         report.imported_ids.push(note.id);

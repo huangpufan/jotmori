@@ -13,6 +13,9 @@ pub struct SearchParams {
     pub tag: Option<String>,
     pub starred_only: bool,
     pub limit: Option<usize>,
+    pub backlink_target: Option<String>,
+    pub open_tasks_only: bool,
+    pub sort_by_title: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -563,6 +566,192 @@ fn body<'a>(row: &'a Row<'_>, column: usize) -> rusqlite::Result<&'a str> {
     Ok(row.get_ref(column)?.as_str()?)
 }
 
+fn wiki_title_key(title: &str) -> String {
+    let mut line = title.trim();
+    let hashes = line.bytes().take_while(|&b| b == b'#').count();
+    if (1..=6).contains(&hashes)
+        && line
+            .as_bytes()
+            .get(hashes)
+            .is_some_and(|&b| b == b' ' || b == b'\t')
+    {
+        line = line[hashes..].trim_start_matches([' ', '\t']);
+        let trimmed_end = line.trim_end_matches('#');
+        if trimmed_end.len() < line.len()
+            && trimmed_end
+                .as_bytes()
+                .last()
+                .is_some_and(|&b| b == b' ' || b == b'\t')
+        {
+            line = trimmed_end.trim_end_matches([' ', '\t']);
+        }
+    }
+    line.trim().chars().flat_map(lowercase).collect()
+}
+
+fn leading_indent(line: &str) -> usize {
+    let mut cols = 0;
+    for b in line.bytes() {
+        match b {
+            b' ' => cols += 1,
+            b'\t' => cols += 4 - (cols % 4),
+            _ => break,
+        }
+        if cols >= 4 {
+            return cols;
+        }
+    }
+    cols
+}
+
+pub fn find_backlink(text: &str, target: &str) -> Option<Range<usize>> {
+    let key = wiki_title_key(target);
+    if key.is_empty() || !text.contains("[[") {
+        return None;
+    }
+    let mut fence = None;
+    let mut offset = 0;
+    let mut prev_blank = true;
+    for raw_line in text.split_inclusive('\n') {
+        let line = raw_line.trim_end_matches(['\r', '\n']);
+        let blank = line.trim().is_empty();
+        if fence_boundary(line, &mut fence) {
+            offset += raw_line.len();
+            prev_blank = false;
+            continue;
+        }
+        let indented_code = fence.is_none() && prev_blank && !blank && leading_indent(line) >= 4;
+        if fence.is_none() && !indented_code && line.contains("[[") {
+            let mut last_tick_run: Option<HashMap<usize, usize>> = None;
+            let mut code_width = 0;
+            let mut open_at: Option<usize> = None;
+            let mut at = 0;
+            while at < line.len() {
+                let rest = &line[at..];
+                let ch = rest.chars().next().unwrap();
+                if ch == '`' {
+                    open_at = None;
+                    let last = last_tick_run.get_or_insert_with(|| {
+                        let mut runs = HashMap::new();
+                        let mut tail = rest;
+                        while let Some(next) = tail.find('`') {
+                            tail = &tail[next..];
+                            let width = tail.bytes().take_while(|&b| b == b'`').count();
+                            runs.insert(width, line.len() - tail.len());
+                            tail = &tail[width..];
+                        }
+                        runs
+                    });
+                    let width = rest.bytes().take_while(|&b| b == b'`').count();
+                    if width == code_width {
+                        code_width = 0;
+                    } else if code_width == 0 && last[&width] > at {
+                        code_width = width;
+                    }
+                    at += width;
+                    continue;
+                }
+                if code_width == 0 {
+                    if rest.starts_with("[[") {
+                        open_at = Some(at);
+                        at += 2;
+                        continue;
+                    }
+                    if rest.starts_with("]]") {
+                        if let Some(start) = open_at.take() {
+                            let inner = &line[start + 2..at];
+                            let trimmed = inner.trim();
+                            if !trimmed.is_empty()
+                                && trimmed.chars().flat_map(lowercase).eq(key.chars())
+                            {
+                                return Some(offset + start..offset + at + 2);
+                            }
+                        }
+                        at += 2;
+                        continue;
+                    }
+                    if ch == '[' || ch == ']' || ch == '\0' {
+                        open_at = None;
+                    }
+                }
+                at += ch.len_utf8();
+            }
+        }
+        prev_blank = blank || indented_code;
+        offset += raw_line.len();
+    }
+    None
+}
+
+pub fn find_open_task(text: &str) -> Option<Range<usize>> {
+    if !text.contains("[ ]") {
+        return None;
+    }
+    let mut fence = None;
+    let mut offset = 0;
+    let mut prev_blank = true;
+    for raw_line in text.split_inclusive('\n') {
+        let line = raw_line.trim_end_matches(['\r', '\n']);
+        let blank = line.trim().is_empty();
+        if fence_boundary(line, &mut fence) {
+            offset += raw_line.len();
+            prev_blank = false;
+            continue;
+        }
+        let indented_code = fence.is_none() && prev_blank && !blank && leading_indent(line) >= 4;
+        if fence.is_none() && !indented_code {
+            let mut rest = line;
+            loop {
+                let trimmed = rest.trim_start_matches([' ', '\t']);
+                if let Some(after) = trimmed.strip_prefix('>') {
+                    rest = after.strip_prefix(' ').unwrap_or(after);
+                } else {
+                    rest = trimmed;
+                    break;
+                }
+            }
+            let after_marker = if let Some(after) = rest
+                .strip_prefix("- ")
+                .or_else(|| rest.strip_prefix("* "))
+                .or_else(|| rest.strip_prefix("+ "))
+                .or_else(|| rest.strip_prefix("-\t"))
+                .or_else(|| rest.strip_prefix("*\t"))
+                .or_else(|| rest.strip_prefix("+\t"))
+            {
+                Some(after)
+            } else {
+                let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+                if (1..=9).contains(&digits) {
+                    let after_digits = &rest[digits..];
+                    after_digits
+                        .strip_prefix(". ")
+                        .or_else(|| after_digits.strip_prefix(") "))
+                        .or_else(|| after_digits.strip_prefix(".\t"))
+                        .or_else(|| after_digits.strip_prefix(")\t"))
+                } else {
+                    None
+                }
+            };
+            if let Some(after_marker) = after_marker {
+                let after_ws = after_marker.trim_start_matches([' ', '\t']);
+                if let Some(after_box) = after_ws.strip_prefix("[ ]") {
+                    if after_box.is_empty()
+                        || after_box.starts_with(' ')
+                        || after_box.starts_with('\t')
+                    {
+                        let box_start =
+                            offset + (after_ws.as_ptr() as usize - line.as_ptr() as usize);
+                        return Some(box_start..box_start + 3);
+                    }
+                }
+            }
+        }
+        prev_blank = blank || indented_code;
+        offset += raw_line.len();
+    }
+    None
+}
+
 pub fn search_notes(conn: &Connection, params: &SearchParams) -> Result<Vec<SearchHit>, String> {
     let read = || -> rusqlite::Result<_> {
         let mut hits = Vec::new();
@@ -582,21 +771,41 @@ pub fn search_notes(conn: &Connection, params: &SearchParams) -> Result<Vec<Sear
         } else {
             ""
         };
+        let backlink_sql = if params
+            .backlink_target
+            .as_deref()
+            .is_some_and(|t| !wiki_title_key(t).is_empty())
+        {
+            " AND instr(content,'[[')>0"
+        } else {
+            ""
+        };
+        let task_sql = if params.open_tasks_only {
+            " AND instr(content,'[ ]')>0"
+        } else {
+            ""
+        };
         let order = if params.deleted {
             "updated_at DESC, id"
         } else {
             "starred DESC, updated_at DESC, id"
         };
-        let sql = format!("SELECT id, content, revision, starred FROM notes WHERE {scope}{stars}{filter} ORDER BY {order}");
+        let sql = format!(
+            "SELECT id, content, revision, starred FROM notes WHERE {scope}{stars}{backlink_sql}{task_sql}{filter} ORDER BY {order}"
+        );
         let mut stmt = conn.prepare_cached(&sql)?;
         let mut rows = stmt.query(params_from_iter(arg))?;
         let tag = params
             .tag
             .as_deref()
             .map(|s| tag_key(s.trim_start_matches('#')));
+        let backlink_target = params
+            .backlink_target
+            .as_deref()
+            .filter(|t| !wiki_title_key(t).is_empty());
         while let Some(row) = rows.next()? {
             let text = body(row, 1)?;
-            let Some(range) = matcher.find(text) else {
+            let Some(query_range) = matcher.find(text) else {
                 continue;
             };
             if tag.as_ref().is_some_and(|key| {
@@ -604,6 +813,31 @@ pub fn search_notes(conn: &Connection, params: &SearchParams) -> Result<Vec<Sear
             }) {
                 continue;
             }
+            let backlink_range = if let Some(target) = backlink_target {
+                let Some(r) = find_backlink(text, target) else {
+                    continue;
+                };
+                Some(r)
+            } else {
+                None
+            };
+            let task_range = if params.open_tasks_only {
+                let Some(r) = find_open_task(text) else {
+                    continue;
+                };
+                Some(r)
+            } else {
+                None
+            };
+            let range = if !params.query.is_empty() {
+                query_range
+            } else if let Some(r) = backlink_range {
+                r
+            } else if let Some(r) = task_range {
+                r
+            } else {
+                query_range
+            };
             let clip = excerpt(text, range);
             let (display_title, display_preview) = display_title_and_preview(text);
             hits.push(SearchHit {
@@ -619,9 +853,19 @@ pub fn search_notes(conn: &Connection, params: &SearchParams) -> Result<Vec<Sear
                 snippet_match_start: clip.relative_start,
                 snippet_match_end: clip.relative_end,
             });
-            if hits.len() == limit {
+            if !params.sort_by_title && hits.len() == limit {
                 break;
             }
+        }
+        if params.sort_by_title {
+            hits.sort_by(|a, b| {
+                let ka: String = a.display_title.chars().flat_map(lowercase).collect();
+                let kb: String = b.display_title.chars().flat_map(lowercase).collect();
+                ka.cmp(&kb)
+                    .then_with(|| a.display_title.cmp(&b.display_title))
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+            hits.truncate(limit);
         }
         Ok(hits)
     };

@@ -20,8 +20,9 @@ pub use export::{
     export_note_markdown_with_policy, ExportReport,
 };
 pub use hygiene::{
-    empty_trash, integrity_check, purge_trashed_note, restore_version_as_new_note, vacuum_database,
-    IntegrityReport, PurgeReport, VacuumReport,
+    empty_trash, empty_trash_checked, integrity_check, purge_trashed_note,
+    purge_trashed_note_checked, restore_version_as_new_note, vacuum_database, IntegrityReport,
+    PurgeReport, TrashToken, VacuumReport,
 };
 pub use import::{import_files, ImportConflictPolicy, ImportInput, ImportReport};
 

@@ -54,6 +54,7 @@ pub(super) fn initialize(conn: &mut Connection, path: &Path) -> Result<()> {
         backfill(&ddl)?;
     }
     ddl.execute_batch("CREATE INDEX IF NOT EXISTS notes_order ON notes(deleted_at, starred DESC, updated_at DESC, id);
+        CREATE INDEX IF NOT EXISTS notes_trash_updated ON notes(updated_at DESC, id) WHERE deleted_at IS NOT NULL;
         PRAGMA user_version=2;").map_err(db_error)?;
     ddl.commit().map_err(db_error)?;
     guard.commit().map_err(db_error)

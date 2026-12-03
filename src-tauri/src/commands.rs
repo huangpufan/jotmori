@@ -25,7 +25,7 @@ pub(super) async fn data(
     state: State<'_, Desktop>,
     request: Request,
 ) -> Result<serde_json::Value> {
-    let bootstrap = matches!(request, Request::Bootstrap);
+    let bootstrap = matches!(request, Request::Bootstrap { .. });
     let response = if matches!(request, Request::SaveNote { .. }) {
         let trace = app.state::<Mutex<recall_trace::RecallTrace>>();
         recall_trace::trace_save(&trace, state.db.request(request)).await?

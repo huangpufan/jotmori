@@ -6,16 +6,20 @@ import type { Data, Note } from './types';
 const defaultT = createI18n('zh-CN').t;
 const revisionConflict = Symbol('revisionConflict');
 
+let nextWriterSeq = 0;
+
 export class NoteSession {
   t = defaultT;
   readonly history: EditHistory;
   private readonly metrics = new TextMetricsCache();
+  private readonly writerId = `s${++nextWriterSeq}-${Date.now().toString(36)}`;
   private dirtySnapshot = false;
   note: Note;
   selection: Selection;
   acknowledged: number;
   private saveFailure: string | typeof revisionConflict = '';
   get error() { return this.saveFailure === revisionConflict ? this.t('saveConflict') : this.saveFailure; }
+  get isConflict() { return this.saveFailure === revisionConflict || (typeof this.saveFailure === 'string' && this.saveFailure.includes('修订冲突')); }
   versionError = '';
   private selectionWrite: Promise<unknown> = Promise.resolve();
   private pending = new Set<Promise<void>>();
@@ -57,8 +61,17 @@ export class NoteSession {
   }
   submit(): Promise<void> {
     const revision = this.note.revision;
-    const promise = this.data<{ revision: number; committed: boolean }>({ type: 'save_note', id: this.note.id,
-      content: this.note.content, revision, selection_start: this.selection.start, selection_end: this.selection.end })
+    const content = this.note.content;
+    const promise = this.data<{ revision: number; committed: boolean }>({
+      type: 'save_note',
+      id: this.note.id,
+      content,
+      revision,
+      selection_start: this.selection.start,
+      selection_end: this.selection.end,
+      base_revision: this.acknowledged,
+      writer_id: this.writerId,
+    })
       .then(ack => {
         if (!ack.committed || ack.revision !== revision) {
           if (revision === this.note.revision) this.saveFailure = revisionConflict;

@@ -174,6 +174,9 @@ impl Database {
                 tag,
                 starred_only,
                 limit,
+                backlink_target,
+                open_tasks_only,
+                sort_by_title,
             } => {
                 let params = search::SearchParams {
                     query,
@@ -181,9 +184,26 @@ impl Database {
                     tag,
                     starred_only,
                     limit,
+                    backlink_target,
+                    open_tasks_only,
+                    sort_by_title,
                 };
                 self.read_call(move |conn| {
                     Ok(serde_json::json!(search::search_notes(conn, &params)?))
+                })
+                .await
+            }
+            Request::ListVersions { id } => {
+                self.read_call(move |conn| {
+                    Ok(serde_json::json!(store::list_versions(conn, &id)?))
+                })
+                .await
+            }
+            Request::GetVersion { id, version_id } => {
+                self.read_call(move |conn| {
+                    Ok(serde_json::json!(store::get_version(
+                        conn, &id, version_id
+                    )?))
                 })
                 .await
             }

@@ -216,14 +216,29 @@ pub(super) async fn set_autostart(
     value: bool,
 ) -> Result<bool> {
     let _guard = state.settings_lock.lock().await;
-    let old = state.config.lock().map_err(err)?.autostart;
+    let prior_os = app
+        .autolaunch()
+        .is_enabled()
+        .map_err(|e| format!("无法读取系统开机启动状态：{e}"))?;
     apply_autostart(&app, value)?;
     if let Err(e) = state
         .db
         .call(move |s| s.set_setting("autostart", if value { "true" } else { "false" }))
         .await
     {
-        let _ = apply_autostart(&app, old);
+        let rollback = apply_autostart(&app, prior_os).and_then(|()| {
+            let observed = app
+                .autolaunch()
+                .is_enabled()
+                .map_err(|err| format!("无法核验系统开机启动回滚状态：{err}"))?;
+            if observed != prior_os {
+                return Err("系统开机启动状态回滚后不一致".into());
+            }
+            Ok(())
+        });
+        if let Err(rollback_err) = rollback {
+            return Err(format!("{e}；同时系统开机启动回滚失败：{rollback_err}"));
+        }
         return Err(e);
     }
     let mut c = state.config.lock().map_err(err)?;

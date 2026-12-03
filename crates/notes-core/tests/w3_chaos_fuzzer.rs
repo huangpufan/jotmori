@@ -113,6 +113,9 @@ impl Oracle {
             tag: tag.map(str::to_owned),
             starred_only: starred,
             limit: None,
+            backlink_target: None,
+            open_tasks_only: false,
+            sort_by_title: false,
         });
         let mut expected = self.ids(|n| n.deleted == deleted && (!starred || n.starred) &&
                 (tag.is_none() || n.content.split_whitespace().any(|s| s == "#alpha")) &&
@@ -321,6 +324,8 @@ fn operate(db: &Database, m: &mut Oracle, rng: &mut Rng, op: Op, step: usize) ->
                 revision,
                 selection_start: start,
                 selection_end: end,
+                base_revision: None,
+                writer_id: None,
             }));
             if matches!(op, Op::Conflict) {
                 assert!(result.unwrap_err().contains("修订冲突"));
@@ -330,7 +335,10 @@ fn operate(db: &Database, m: &mut Oracle, rng: &mut Rng, op: Op, step: usize) ->
                     n.revision = revision;
                     n.select(start, end);
                 }
-                assert_eq!(result.unwrap(), json!({"revision":n.revision, "committed":revision==n.revision}));
+                assert_eq!(
+                    result.unwrap(),
+                    json!({"revision":n.revision, "committed":revision==n.revision, "wrote":matches!(op, Op::Save)})
+                );
             }
         }
         Op::Selection => {
@@ -371,7 +379,10 @@ fn operate(db: &Database, m: &mut Oracle, rng: &mut Rng, op: Op, step: usize) ->
                 id = trashed[rng.pick(trashed.len())].clone();
             }
             if matches!(op, Op::Purge) {
-                let result = block_on(db.request(Request::PurgeNote { id: id.clone() }));
+                let result = block_on(db.request(Request::PurgeNote {
+                    id: id.clone(),
+                    expected_deleted_at: None,
+                }));
                 if m.notes[&id].deleted {
                     let n = m.notes.remove(&id).unwrap();
                     assert_eq!(result.unwrap(), json!({"purged_notes":1, "purged_versions":n.versions.len()}));
@@ -389,6 +400,7 @@ fn operate(db: &Database, m: &mut Oracle, rng: &mut Rng, op: Op, step: usize) ->
             if matches!(op, Op::StaleEmpty) { ids.push(id); }
             let result = block_on(db.request(Request::EmptyTrash {
                 expected_ids: ids,
+                expected_tokens: None,
             }));
             if matches!(op, Op::StaleEmpty) {
                 assert!(result.is_err());
@@ -469,7 +481,7 @@ fn differential_wal_state_machine() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("notes.db");
     let mut db = Database::new(path.clone());
-    let first = string(&run(&db, Request::Bootstrap)["active"]["id"]);
+    let first = string(&run(&db, Request::Bootstrap { include_notes: None })["active"]["id"]);
     let mut m = Oracle {
         active: first.clone(),
         theme: "system".into(),
