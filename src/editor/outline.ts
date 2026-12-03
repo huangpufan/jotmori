@@ -17,8 +17,16 @@ export function extractOutline(source: string): Heading[] {
       cursor = start + token.raw.length;
       if (token.type === 'heading') {
         const atx = /^( {0,3})#{1,6}(?=[ \t\n]|$)[^\n]*/.exec(token.raw);
-        if (atx) headings.push({ level: token.depth, title: token.text,
-          start: original(start + atx[1].length), end: original(start + atx[0].length) });
+        if (atx) {
+          headings.push({ level: token.depth, title: token.text,
+            start: original(start + atx[1].length), end: original(start + atx[0].length) });
+        } else {
+          // Setext heading: underline follows the heading text line(s).
+          const firstLine = /^[^\n]*/.exec(token.raw)?.[0] ?? token.text;
+          const lead = firstLine.length - firstLine.trimStart().length;
+          headings.push({ level: token.depth, title: token.text.replace(/\n+/g, ' ').trim(),
+            start: original(start + lead), end: original(start + firstLine.trimEnd().length) });
+        }
       } else if (token.type === 'list') {
         visit(token.items, token.raw, at => original(start + at));
       } else if (token.type === 'blockquote' || token.type === 'list_item') {

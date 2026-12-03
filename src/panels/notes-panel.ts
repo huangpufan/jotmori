@@ -1,7 +1,7 @@
 import { marked } from 'marked';
 import { extractOutline } from '../editor/outline';
 import { safeMarkedLexer } from '../editor/safe-marked';
-import { hasBacklink, localReferences, resolveWikiTitle, wikiTitle, type LocalReference } from '../editor/wikilink';
+import { localReferences, resolveWikiTitle, wikiTitle, type LocalReference } from '../editor/wikilink';
 import { icon } from '../icons';
 import { button, historyHitContent, snippetNode } from '../search/palette';
 import type { HistorySearchResult, SearchHit, TagSummary } from '../search/types';
@@ -44,7 +44,8 @@ export class NotesPanelController {
   constructor(private actions: NoteActions, private host: ModalHost,
     private cancelNavigation: () => void,
     private restoreVersionAsNew: (noteId: string, versionId: number) => Promise<void>,
-    private createWithTitle: (title: string) => Promise<void>) {}
+    private createWithTitle: (title: string) => Promise<void>,
+    private insertAtCaret?: (text: string) => void) {}
 
   quickSwitch() {
     if (this.actions.busy || this.actions.composing) return;
@@ -99,7 +100,13 @@ export class NotesPanelController {
       const notes = await this.actions.bridge.data<Summary[]>({ type: 'list_notes', query: '', deleted: false });
       if (!currentPanel()) return;
       let note = resolveWikiTitle(ref.value, notes);
-      // Stored summaries project only the first 80 code points of a title.
+      // Stored summaries project only the first 80 code points of a title; an exact
+      // 80-char summary may still be truncated from a longer distinct first line.
+      if (note && Array.from(note.title).length >= 80) {
+        const full = await this.actions.bridge.data<Note>({ type: 'get_note', id: note.id });
+        if (!currentPanel()) return;
+        if (!resolveWikiTitle(ref.value, [{ title: full.content.split('\n', 1)[0] }])) note = undefined;
+      }
       if (!note) {
         for (const summary of notes) {
           if (Array.from(summary.title).length < 80 || !ref.value.toLowerCase().startsWith(wikiTitle(summary.title).toLowerCase())) continue;
@@ -165,7 +172,7 @@ export class NotesPanelController {
     this.host.openPanel(
       deleted ? 'trash' : 'notes',
       deleted ? t('trash') : this.backlink ? t('backlinks') + ' · ' + wikiTitle(this.backlink) : t('myNotes'),
-      `<label class="search">${icon('search')}<input id="search" type="search" placeholder="${this.searchHistoryMode ? t('historySearchPlaceholder') : t('searchPlaceholder')}" aria-label="${t('searchPlaceholder')}" autocomplete="off"/></label>${controls}<div id="note-list" class="note-list"></div>`,
+      `<label class="search">${icon('search')}<input id="search" type="search" aria-controls="note-list" placeholder="${this.searchHistoryMode ? t('historySearchPlaceholder') : t('searchPlaceholder')}" aria-label="${t('searchPlaceholder')}" autocomplete="off"/></label>${controls}<div id="note-list" class="note-list" role="listbox"></div>`,
     );
     this.host.onPanelClose(() => {
       this.searchSeq++;
@@ -181,6 +188,7 @@ export class NotesPanelController {
       this.searchSeq++;
       clearTimeout(this.inputTimer);
       $('#note-list').replaceChildren();
+      searchInput.removeAttribute('aria-activedescendant');
       if (searchInput.value.trim()) this.inputTimer = setTimeout(() => void this.loadList(deleted), 60);
       else void this.loadList(deleted);
     };
@@ -228,23 +236,50 @@ export class NotesPanelController {
     await this.loadList(deleted);
   }
 
+  private syncActiveRow(scroll = false) {
+    const rows = Array.from(document.querySelectorAll<HTMLElement>('#note-list .note-row, #note-list .history-hit'));
+    const input = document.querySelector<HTMLInputElement>('#search');
+    if (!rows.length) {
+      input?.removeAttribute('aria-activedescendant');
+      return rows;
+    }
+    this.activeSearchIndex = Math.max(0, Math.min(this.activeSearchIndex, rows.length - 1));
+    rows.forEach((r, i) => {
+      const selected = i === this.activeSearchIndex;
+      r.id = `note-opt-${i}`;
+      r.setAttribute('role', 'option');
+      r.setAttribute('aria-selected', String(selected));
+      r.classList.toggle('selected', selected);
+    });
+    const active = rows[this.activeSearchIndex];
+    if (active) {
+      input?.setAttribute('aria-activedescendant', active.id);
+      if (scroll) active.scrollIntoView({ block: 'nearest' });
+    }
+    return rows;
+  }
+
   private handleListKeydown(e: KeyboardEvent) {
     if (e.isComposing) return;
-    const rows = Array.from(document.querySelectorAll<HTMLButtonElement>('#note-list .note-row'));
+    const rows = Array.from(document.querySelectorAll<HTMLElement>('#note-list .note-row, #note-list .history-hit'));
     if (!rows.length) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       this.activeSearchIndex = (this.activeSearchIndex + 1) % rows.length;
-      rows.forEach((r, i) => r.classList.toggle('selected', i === this.activeSearchIndex));
-      rows[this.activeSearchIndex]?.scrollIntoView({ block: 'nearest' });
+      this.syncActiveRow(true);
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       this.activeSearchIndex = (this.activeSearchIndex - 1 + rows.length) % rows.length;
-      rows.forEach((r, i) => r.classList.toggle('selected', i === this.activeSearchIndex));
-      rows[this.activeSearchIndex]?.scrollIntoView({ block: 'nearest' });
+      this.syncActiveRow(true);
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      rows[this.activeSearchIndex]?.click();
+      const active = rows[this.activeSearchIndex];
+      if (!active) return;
+      if (active.classList.contains('history-hit')) {
+        active.querySelector<HTMLButtonElement>('.history-hit-actions button')?.focus();
+      } else {
+        active.click();
+      }
     }
   }
 
@@ -292,37 +327,27 @@ export class NotesPanelController {
     try {
       const list = $('#note-list');
       list.replaceChildren();
-      const query = ($('#search') as HTMLInputElement).value;
+      const searchInput = $('#search') as HTMLInputElement;
+      searchInput.removeAttribute('aria-activedescendant');
+      const query = searchInput.value;
       if (!deleted && this.searchHistoryMode) {
         await this.loadHistorySearch(seq, query);
         return;
       }
       const useEnhancedSearch = !deleted && (Boolean(query) || this.searchStarredOnly || this.searchTag !== null || this.openTasks || !!this.backlink);
       if (useEnhancedSearch) {
-        let hits = await this.actions.bridge.data<SearchHit[]>({
+        const hits = await this.actions.bridge.data<SearchHit[]>({
           type: 'search_notes',
-          query: query || (this.backlink ? '[[' : this.openTasks ? '[ ]' : ''),
+          query,
           deleted: false,
           tag: this.searchTag,
           starred_only: this.searchStarredOnly,
           limit: this.openTasks || this.backlink ? undefined : 50,
+          backlink_target: this.backlink ?? null,
+          open_tasks_only: this.openTasks,
+          sort_by_title: this.byTitle,
         });
         if (seq !== this.searchSeq || this.host.mode !== 'notes') return;
-        if (this.openTasks || this.backlink) {
-          const filtered: SearchHit[] = [];
-          for (let i = 0; i < hits.length; i += 8) {
-            const batch = hits.slice(i, i + 8);
-            const bodies = await Promise.all(batch.map(h => this.actions.bridge.data<Note>({ type: 'get_note', id: h.id })));
-            if (seq !== this.searchSeq) return;
-            for (const [n, hit] of batch.entries()) {
-              const body = bodies[n].content;
-              if (this.backlink && !hasBacklink(body, this.backlink)) continue;
-              if (this.openTasks && !hasOpenTask(body)) continue;
-              filtered.push(hit);
-            }
-          }
-          hits = filtered;
-        }
         if (this.byTitle) this.sortByTitle(hits, h => h.display_title);
         list.replaceChildren();
         if (!hits.length) {
@@ -343,6 +368,7 @@ export class NotesPanelController {
           }
           return;
         }
+        const hasJump = Boolean(query || this.backlink || this.openTasks);
         hits.forEach((h, index) => {
           const row = document.createElement('button');
           row.className = 'note-row';
@@ -351,17 +377,22 @@ export class NotesPanelController {
           row.classList.toggle('selected', index === this.activeSearchIndex);
           const name = document.createElement('strong');
           name.textContent = `${h.starred ? '★ ' : ''}${h.display_title || t('untitled')}`;
-          const preview = query && h.snippet ? snippetNode(h, 'span') : document.createElement('span');
+          const preview = hasJump && h.snippet ? snippetNode(h, 'span') : document.createElement('span');
           preview.className = 'preview';
-          if (!query || !h.snippet) preview.textContent = h.display_preview || t('noPreview');
+          if (!hasJump || !h.snippet) preview.textContent = h.display_preview || t('noPreview');
           const meta = document.createElement('small');
           meta.textContent = h.tags.length ? h.tags.map(tag => `#${tag}`).join(' ') : '';
           row.append(name, preview, meta);
           row.onclick = () => {
-            const target: SelectionTarget | undefined = query
+            const target: SelectionTarget | undefined = hasJump && h.match_end_utf16 > h.match_start_utf16
               ? { start: h.match_start_utf16, end: h.match_end_utf16, direction: 'none' }
               : undefined;
-            void this.actions.switchNote(h.id, target, query ? 'search_jump' : 'switch', query ? { revision: h.revision, query } : undefined);
+            void this.actions.switchNote(
+              h.id,
+              target,
+              target ? 'search_jump' : 'switch',
+              target ? { revision: h.revision, query: query || (this.backlink ? '[[' : '[ ]') } : undefined,
+            );
           };
           const entry = document.createElement('div');
           entry.className = 'note-entry';
@@ -375,6 +406,7 @@ export class NotesPanelController {
           entry.append(row, remove);
           list.append(entry);
         });
+        this.syncActiveRow();
         return;
       }
 
@@ -417,7 +449,7 @@ export class NotesPanelController {
         if (deleted) {
           remove.title = t('purgeNote');
           remove.setAttribute('aria-label', t('purgeNamedNote', { title: n.title }));
-          remove.onclick = () => void this.purgeTrashedNote(n.id, n.title);
+          remove.onclick = () => void this.purgeTrashedNote(n.id, n.title, n.deleted_at ?? undefined);
         } else {
           remove.title = t('moveToTrash');
           remove.setAttribute('aria-label', t('deleteNamedNote', { title: n.title }));
@@ -426,6 +458,7 @@ export class NotesPanelController {
         entry.append(row, remove);
         list.append(entry);
       });
+      this.syncActiveRow();
     } catch (e) {
       if (seq === this.searchSeq) this.actions.notice(String(e));
     }
@@ -482,6 +515,15 @@ export class NotesPanelController {
       restoreBtn.textContent = t('restoreAsNew');
       restoreBtn.onclick = () => void this.restoreVersionAsNew(hit.note_id, hit.version_id);
       actions.append(copyBtn, restoreBtn);
+      if (this.insertAtCaret) {
+        const insertLabel = this.actions.i18n.getLocale() === 'zh-CN' ? '插入当前便签' : 'Insert';
+        const insertBtn = button(insertLabel, () => {
+          this.host.closePanel();
+          this.insertAtCaret?.(hit.matched_text || hit.snippet);
+        });
+        insertBtn.className = 'secondary';
+        actions.append(insertBtn);
+      }
       if (!hit.note_deleted) {
         const open = button(t('openNote'), () => void this.actions.switchNote(hit.note_id));
         open.className = 'secondary';
@@ -490,9 +532,10 @@ export class NotesPanelController {
       card.append(...content, actions);
       list.append(card);
     }
+    this.syncActiveRow();
   }
 
-  private async purgeTrashedNote(id: string, noteTitle: string) {
+  private async purgeTrashedNote(id: string, noteTitle: string, deletedAt?: number) {
     const currentPanel = this.host.panelScope();
     const t = this.actions.i18n.t;
     const host = $('#panel-notice');
@@ -505,7 +548,11 @@ export class NotesPanelController {
     confirmBtn.className = 'primary danger';
     confirmBtn.textContent = t('purgeNote');
     confirmBtn.onclick = () => void this.actions.perform(async () => {
-      await this.actions.bridge.data<PurgeReport>({ type: 'purge_note', id });
+      await this.actions.bridge.data<PurgeReport>({
+        type: 'purge_note',
+        id,
+        ...(deletedAt != null ? { expected_deleted_at: deletedAt } : {}),
+      });
       this.actions.sessions.delete(id);
       if (!currentPanel()) return;
       await this.loadList(true);
@@ -536,6 +583,9 @@ export class NotesPanelController {
     }
     const t = this.actions.i18n.t;
     const expected = notes.map(note => note.id);
+    const expectedTokens = notes
+      .filter((note): note is Summary & { deleted_at: number } => note.deleted_at != null)
+      .map(note => ({ id: note.id, deleted_at: note.deleted_at }));
     const host = $('#panel-notice');
     host.hidden = false;
     host.replaceChildren();
@@ -546,7 +596,11 @@ export class NotesPanelController {
     confirmBtn.className = 'primary danger';
     confirmBtn.textContent = t('emptyTrash');
     confirmBtn.onclick = () => void this.actions.perform(async () => {
-      await this.actions.bridge.data<PurgeReport>({ type: 'empty_trash', expected_ids: expected });
+      await this.actions.bridge.data<PurgeReport>({
+        type: 'empty_trash',
+        expected_ids: expected,
+        expected_tokens: expectedTokens,
+      });
       for (const id of expected) this.actions.sessions.delete(id);
       if (!currentPanel()) return;
       await this.loadList(true);

@@ -111,7 +111,12 @@ export class App {
     this.editor = this.bind(signal);
     this.history = new HistoryPanel(actions, this.modals, (text, selection) => this.markdown.set(text, selection));
     this.notes = new NotesPanelController(actions, this.modals, () => this.transitions.cancelPendingNavigation(),
-      (id, version) => this.history.restoreVersionAsNew(id, version), title => this.newNote('# ' + title));
+      (id, version) => this.history.restoreVersionAsNew(id, version), title => this.newNote('# ' + title),
+      text => {
+        if (this.busy || this.editor.composing) return;
+        const sel = this.markdown.getActiveSelection();
+        this.markdown.replaceRange(sel.start, sel.end, text);
+      });
     this.maintenance = new MaintenanceService(actions, this.modals, session => {
       this.markdown.set(session.note.content, session.selection);
       this.renderStatus();
@@ -142,8 +147,8 @@ export class App {
       'note.new': () => this.newNote(),
       'note.insertDate': () => {
         if (this.busy || this.editor.composing) return;
-        const { start, end } = this.markdown.getSelection();
-        this.markdown.replaceRange(start, end, isoDate());
+        const sel = this.markdown.getActiveSelection();
+        this.markdown.replaceRange(sel.start, sel.end, isoDate());
       },
       'note.copyPlainText': () => navigator.clipboard.writeText(plainText(this.markdown.text)),
       'note.duplicate': () => this.newNote(this.markdown.text),
@@ -221,6 +226,23 @@ export class App {
     $('#save-status').onclick = () => {
       if (this.current && (!this.current.saved || this.current.versionError)) {
         void this.perform(async () => {
+          if (this.current!.isConflict) {
+            const draft = this.current!.note.content;
+            const id = this.current!.note.id;
+            const copy = await this.bridge.data<Note>({ type: 'create_note' });
+            await this.bridge.data({
+              type: 'save_note', id: copy.id, content: draft, revision: 1,
+              selection_start: 0, selection_end: 0,
+            });
+            await this.bridge.data({ type: 'snapshot', id: copy.id, revision: 1, reason: 'switch' });
+            const latest = await this.bridge.data<Note>({ type: 'get_note', id });
+            await this.bridge.data({ type: 'set_active', id });
+            this.current!.acceptRestored(latest, true);
+            this.markdown.set(latest.content, this.current!.selection);
+            this.renderStatus();
+            this.notice(this.i18n.t('checkpointSaved'));
+            return;
+          }
           await this.current!.checkpoint('history');
           this.notice(this.i18n.t('checkpointSaved'));
         });
@@ -285,7 +307,7 @@ export class App {
         if (updated) this.maintenance.receiveScratchpad(updated);
       });
       if (this.lifetime.signal.aborted) return;
-      const boot = await this.bridge.data<Bootstrap>({ type: 'bootstrap' });
+      const boot = await this.bridge.data<Bootstrap>({ type: 'bootstrap', include_notes: false });
       if (this.lifetime.signal.aborted) return;
       this.settings = boot.settings;
       this.applyLocale(boot.settings.locale ?? 'system');

@@ -30,7 +30,9 @@ export function bindShellShortcuts(actions: ShortcutActions, signal: AbortSignal
     if (e.defaultPrevented || e.isComposing || actions.editor.composing || actions.modals.isOpen() || isRecordingShortcut() || !actions.canFind()) return;
     const key = e.key.toLowerCase();
     const modifier = (e.ctrlKey || e.metaKey) && !e.altKey;
-    if (e.target !== actions.textarea && e.target instanceof Element && e.target.closest('.markdown-document') &&
+    if (e.target !== actions.textarea && e.target instanceof Element &&
+        !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) &&
+        e.target.closest('.markdown-document') &&
         modifier && (key === 'z' || key === 'y')) {
       e.preventDefault();
       actions.editor.undo(key === 'y' || e.shiftKey);

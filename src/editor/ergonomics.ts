@@ -559,7 +559,8 @@ export function editingHandlers(editor: EditingActions, tree: RenderTree, bridge
     if (target === input || target.closest('button,input') || input.disabled || input.readOnly || editor.composing) return;
     const selection = bridge.renderedSelection();
     const deletion = e.key === 'Backspace' || e.key === 'Delete';
-    const typing = !e.ctrlKey && !e.metaKey && !e.altKey && Array.from(e.key).length === 1;
+    const altGr = Boolean(e.getModifierState?.('AltGraph')) && !e.metaKey;
+    const typing = ((!e.ctrlKey && !e.metaKey && !e.altKey) || altGr) && Array.from(e.key).length === 1;
     const ime = e.key === 'Process';
     const pasteEnter = editor.afterPaste && target === preview && e.key === 'Enter';
     if (ime) {

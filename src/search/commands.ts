@@ -89,7 +89,8 @@ export class CommandPalette<Extra extends string = never> {
     if (event.isComposing || !event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey ||
         event.keyCode === 229) return;
     const key = event.key.toLowerCase();
-    if (key === 'd' && event.target instanceof Element && event.target.closest('.markdown-document') && this.canOpen()) {
+    if (key === 'd' && event.target instanceof Element && !(event.target instanceof HTMLInputElement) &&
+        event.target.closest('.markdown-document') && this.canOpen()) {
       event.preventDefault();
       event.stopImmediatePropagation();
       if (!event.repeat) void this.registry.execute('note.insertDate').catch(e => this.onError?.(e));

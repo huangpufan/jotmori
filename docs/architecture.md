@@ -4,7 +4,7 @@
 
 前端持有本次运行的编辑会话（由 `SessionCache` 统一做字节与数量上限管理，且绝不淘汰活动或未保存会话）：一篇便签一份正文、选区、有界差异撤销/重做栈（4 MiB / 1,000 条）、增量字数缓存（`TextMetricsCache`）、修订编号和提交确认。跨便签切换与独占写操作由 `ActiveNoteTransitionOwner`（`src/transition.ts`）以单调递增 `epoch` 与串行队列仲裁，防止迟到的异步读回或恢复覆盖当前活动便签。前端通过 `data(Request)` 访问有穷枚举命令，通过受限桌面命令修改置顶、快捷键、开机启动、受目录约束的备份/导出/恢复以及仅限 `http://`/`https://` 的外部链接打开。没有任意 SQL 或目录外文件覆盖能力。
 
-Rust 桌面层管理单实例、窗口生命周期、Windows 11 DWM 原生圆角、深浅色边框同步（`DWMWA_USE_IMMERSIVE_DARK_MODE` / `DWMWA_BORDER_COLOR`，经 `set_window_theme` 随主题与系统配色联动）与瞬时呼出（`DWMWA_TRANSITIONS_FORCEDISABLED`）、分阶段呼出追踪（`recall_trace`）、剪贴板速记（带 `OpenClipboard` 重试、8 MiB 上限与阻塞卸载）、双语动态托盘菜单（基于 `LIMIT 5` 索引查询）、全局快捷键（含按住防死锁恢复）、开机启动与几何信息。SQLite 3.54.1 采用 WAL 读写分离：所有写入由 `notes-storage` 线程独占串行执行，并在空闲窗口执行非阻塞 `PRAGMA wal_checkpoint(PASSIVE)` 与 `shrink_memory`；列表、精确全文检索、标签统计与单工作线程可中断历史版本检索（`search_history`）运行在独立只读连接（`notes-reader` + `SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only=ON`）或独立只读备份连接上，不阻塞打字保存。后台连接打不开时保留错误，后续请求重新尝试打开；启动失败且无未保存编辑会话时允许用户通过 `force_quit` 正常退出，且未知或损坏的设置绝不向系统回写 `autostart=false`。
+Rust 桌面层管理单实例、窗口生命周期、Windows 11 DWM 原生圆角、深浅色边框同步（`DWMWA_USE_IMMERSIVE_DARK_MODE` / `DWMWA_BORDER_COLOR`，经 `set_window_theme` 随主题与系统配色联动）与瞬时呼出（`DWMWA_TRANSITIONS_FORCEDISABLED`）、分阶段呼出追踪（`recall_trace`，仅记录真实写入而非重放）、剪贴板速记（带 `OpenClipboard` 重试、8 MiB 上限与阻塞卸载）、双语动态托盘菜单（基于 `LIMIT 5` 索引查询）、全局快捷键（含按住防死锁恢复）、开机启动（持久化失败时按改动前系统状态回滚并核验）与几何信息。SQLite 3.54.1 采用 WAL 读写分离：所有写入由 `notes-storage` 线程独占串行执行，并在空闲窗口执行非阻塞 `PRAGMA wal_checkpoint(PASSIVE)` 与 `shrink_memory`；列表、精确全文/双链/未完成任务/标题排序检索、版本列表与读取、标签统计以及单工作线程可中断历史版本检索（`search_history`）均运行在独立只读连接（`notes-reader` + `SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only=ON`）或独立只读备份连接上，不阻塞打字保存；桌面启动走轻量 `bootstrap(include_notes=false)` 直接定位活动便签，耗时与便签总数无关。后台连接打不开时保留错误，后续请求重新尝试打开；启动失败且无未保存编辑会话时允许用户通过 `force_quit` 正常退出，且未知或损坏的设置绝不向系统回写 `autostart=false`。
 
 SQLite schema v2 在 `notes`、`versions`、`settings` 三张表基础上增加有界 `title`/`preview` 投影列与 `starred` 标志；版本号通过 `PRAGMA user_version` 管理。`v1 → v2` 事务化升级前自动创建并校验 `notes.db.v1.bak` 回滚备份（若此前失败后 v1 正文发生新变化，重试时原子刷新备份）。比当前版本新的数据库拒绝打开，不尝试覆盖。数据目录来自 Tauri `app_local_data_dir()`；热备份、本地滚动自动备份（`backups/auto/`，保留 7 份日备 + 4 份周备，无变更时跳过）、Markdown/ZIP 导出与恢复路径严格限制在该目录下的 `backups/`、`exports/`、`restored/` 子目录且拒绝覆盖既有文件。
 
@@ -12,7 +12,7 @@ SQLite schema v2 在 `notes`、`versions`、`settings` 三张表基础上增加�
 
 前端每个有效输入立即调用保存，无输入防抖；组合输入只在 `compositionend` 确认后提交一次。每次变化递增修订并携带选区（UTF-16 下标，与 textarea 一致）。
 
-后端在事务内检查已提交修订：更旧的提交无权覆盖正文；同一修订重复同内容是可重试的确认，同一修订不同内容是冲突。更高修订更新正文、修订和选区，事务提交后才返回确认。已删除便签拒绝迟到的正文写入。
+后端在事务内检查已提交修订与写者谱系（`base_revision` + `writer_id`）：更旧的提交无权覆盖正文；同一修订重复同内容是可重试的确认（`wrote: false`），同一修订不同内容或跨越其他写者提交（如剪贴板速记）的过期会话写入均返回修订冲突，前端冲突恢复可将本地草稿另存为新便签并重载已确认正文。更高修订且谱系一致时更新正文、修订和选区，事务提交后才返回确认。已删除便签拒绝迟到的正文写入；回收站永久删除（单篇与清空）按单调递增的删除代次（`deleted_at`）校验，防止过期确认误删恢复后再删除的新修订；导入冲突按完整首行（而非 80 字符展示标题）比对。
 
 前端只在确认修订与当前修订相同且提交成功时显示“已保存”。旧修订迟到的失败不会抹掉更新的成功确认。确认回调不写 textarea，不移动光标。选区单独按会话串行保存，旧正文修订的选区写入被忽略，不改变最近编辑排序。
 

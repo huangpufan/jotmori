@@ -53,7 +53,7 @@ const key = (key: string, init: KeyboardEventInit = {}) =>
 it('marks a recall received during bootstrap only once when the editor becomes writable', async () => {
   const reply = gate<unknown>();
   const { handlers, bridge, data } = mount(r => r.type === 'bootstrap' ? reply.promise : undefined);
-  await vi.waitFor(() => expect(data).toHaveBeenCalledWith({ type: 'bootstrap' }));
+  await vi.waitFor(() => expect(data).toHaveBeenCalledWith({ type: 'bootstrap', include_notes: false }));
   handlers.get('focus-editor')!(0);
   key('P', { ctrlKey: true, shiftKey: true });
   expect(document.querySelector('dialog[open]')).toBeNull();
@@ -299,7 +299,7 @@ it('confirms all trash IDs even when a filtered list contains a single match', a
   el('#empty-trash').click();
   await vi.waitFor(() => expect(el('#panel-notice').textContent).toContain('(2)'));
   el('#panel-notice button.danger').click();
-  await vi.waitFor(() => expect(data).toHaveBeenCalledWith({ type: 'empty_trash', expected_ids: ['shown', 'hidden'] }));
+  await vi.waitFor(() => expect(data).toHaveBeenCalledWith(expect.objectContaining({ type: 'empty_trash', expected_ids: ['shown', 'hidden'] })));
 });
 
 it('coalesces search typing and flushes the latest query when Enter arrives early', async () => {

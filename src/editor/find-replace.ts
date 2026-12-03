@@ -10,8 +10,11 @@ function findPattern(query: string, options: FindOptions) {
   // Match the original string. Lowercasing an entire note can change its UTF-16 length.
   const literal = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const source = options.regex ? query : literal;
+  const flags = options.caseSensitive ? 'gu' : 'giu';
   try {
-    return new RegExp(options.wholeWord ? '\\b(?:' + source + ')\\b' : source, options.caseSensitive ? 'gu' : 'giu');
+    if (options.regex) new RegExp(source, flags);
+    const body = options.wholeWord ? `(?<![\\p{L}\\p{M}\\p{N}_])(?:${source})(?![\\p{L}\\p{M}\\p{N}_])` : source;
+    return new RegExp(body, flags);
   } catch { return null; }
 }
 

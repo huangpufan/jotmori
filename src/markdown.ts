@@ -264,6 +264,11 @@ export class MarkdownEditor {
     if (this.beforeSelection) return this.beforeSelection;
     return this.editing ? this.field.getSelection(this.prefix.length) : this.selection;
   }
+  getActiveSelection(): Selection {
+    if (this.beforeSelection) return this.beforeSelection;
+    if (this.editing) return this.field.getSelection(this.prefix.length);
+    return this.bridge.renderedSelection() ?? this.selection;
+  }
   private cancelBlur() {
     for (const timer of this.blurTimers) clearTimeout(timer);
     this.blurTimers.clear();

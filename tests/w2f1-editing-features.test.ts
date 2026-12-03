@@ -252,3 +252,40 @@ it('replaces regex matches with literal replacement text and advances through ze
   expect(editor.replaceAllMatches('(', 'x', {regex:true})).toBe(0);
   expect(events).toEqual(['beforeinput','input','beforeinput','input']);
 });
+
+it('matches standalone CJK, Devanagari and Latin words in whole-word Find and Replace All', () => {
+  const { editor } = mount('完成 计划 完成计划完成 cat catalog कि क');
+  expect(findAllMatches(editor.text, '计划', { wholeWord: true })).toEqual([{ start: 3, end: 5 }]);
+  expect(findAllMatches(editor.text, 'cat', { wholeWord: true })).toEqual([{ start: 13, end: 16 }]);
+  expect(findAllMatches(editor.text, 'क', { wholeWord: true })).toEqual([{ start: 28, end: 29 }]);
+  expect(editor.replaceAllMatches('计划', '方案', { wholeWord: true })).toBe(1);
+  expect(editor.text).toBe('完成 方案 完成计划完成 cat catalog कि क');
+});
+
+it('accepts printable AltGr input as first keystroke in reading mode', () => {
+  const { editor } = mount('# xy');
+  editor.set('# xy', { start: 2, end: 2, direction: 'none' });
+  const doc = document.querySelector<HTMLElement>('.markdown-document')!;
+  const event = new KeyboardEvent('keydown', {
+    key: '@', ctrlKey: true, altKey: true, cancelable: true, bubbles: true,
+    modifierAltGraph: true,
+  });
+  doc.dispatchEvent(event);
+  expect(event.defaultPrevented).toBe(true);
+  expect(editor.text).toBe('# @xy');
+});
+
+it('targets live DOM reading selection in getActiveSelection', () => {
+  const { editor } = mount('# Title\n\nsecond paragraph');
+  editor.set('# Title\n\nsecond paragraph', { start: 2, end: 2, direction: 'none' });
+  const paragraphs = document.querySelectorAll('.markdown-document p');
+  const textNode = paragraphs[0].firstChild!;
+  const range = document.createRange();
+  range.setStart(textNode, 0);
+  range.setEnd(textNode, 6);
+  const sel = window.getSelection()!;
+  sel.removeAllRanges();
+  sel.addRange(range);
+  expect(editor.getActiveSelection()).toEqual({ start: 9, end: 15, direction: 'forward' });
+  sel.removeAllRanges();
+});

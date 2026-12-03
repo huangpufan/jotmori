@@ -134,8 +134,18 @@ class Machine {
     const model = this.oracle.get();
     const snapshot = model.receipt();
     slot.expected = snapshot;
-    assert.deepEqual(slot.req, { type: 'save_note', id: this.oracle.active, revision: snapshot.revision,
-      content: snapshot.text, selection_start: snapshot.selection.start, selection_end: snapshot.selection.end });
+    assert.deepEqual(
+      {
+        type: slot.req.type, id: slot.req.id, revision: slot.req.revision,
+        content: slot.req.content, selection_start: slot.req.selection_start, selection_end: slot.req.selection_end,
+      },
+      {
+        type: 'save_note', id: this.oracle.active, revision: snapshot.revision,
+        content: snapshot.text, selection_start: snapshot.selection.start, selection_end: snapshot.selection.end,
+      },
+    );
+    assert.equal(typeof slot.req.base_revision, 'number');
+    assert.equal(typeof slot.req.writer_id, 'string');
   }
 
   private completeIO(index: number, fail: boolean) {

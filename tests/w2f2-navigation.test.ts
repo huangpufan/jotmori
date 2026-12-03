@@ -20,9 +20,9 @@ describe('heading outline', () => {
       { level: 6, title: '六', start: 34, end: 42 },
     ]);
   });
-  it('skips indented, fenced and unterminated code, setext and malformed headings', () => {
+  it('includes setext headings while skipping indented, fenced, unterminated code and malformed headings', () => {
     const text = '    # literal\n\nTitle\n===\n\n> ~~~~ts\n> # code\n> ~~~\n> # still code\n> ~~~~\n#nospace\n####### many\n##\n```\n# hidden';
-    expect(extractOutline(text).map(h => [h.level, h.title])).toEqual([[2, '']]);
+    expect(extractOutline(text).map(h => [h.level, h.title])).toEqual([[1, 'Title'], [2, '']]);
   });
 });
 
@@ -91,7 +91,12 @@ it('shows every live backlink past the normal result cap and dismisses stale loo
   let defer = false;
   const data = (async (req: Request) => {
     if (req.type === 'list_tags') return [];
-    if (req.type === 'search_notes') return hits.slice(0, req.limit ?? hits.length);
+    if (req.type === 'search_notes') {
+      const matched = req.backlink_target
+        ? hits.filter(h => h.id === '53' || h.id === active.id)
+        : hits;
+      return matched.slice(0, req.limit ?? matched.length);
+    }
     if (req.type === 'list_notes') return defer ? new Promise<typeof summaries>(done => { resolveLookup = done; }) : summaries;
     if (req.type === 'get_note') {
       if (req.id === active.id) return active;

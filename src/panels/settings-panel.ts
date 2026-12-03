@@ -65,19 +65,26 @@ export class SettingsPanel {
     $('.app-version').textContent = `${this.preferences.brandName()} ${version}` +
       (this.preferences.info?.sqlite_version ? ` · SQLite ${this.preferences.info.sqlite_version}` : '');
 
+    const syncThemeRadios = () => {
+      if (!currentPanel()) return;
+      const confirmed = this.preferences.settings?.theme;
+      for (const radio of document.querySelectorAll<HTMLInputElement>('input[name="theme"]')) {
+        radio.checked = radio.value === confirmed;
+      }
+    };
     for (const input of document.querySelectorAll<HTMLInputElement>('input[name="theme"]')) {
       input.checked = input.value === this.preferences.settings.theme;
-      input.onchange = () => void this.actions.perform(async () => {
-        const old = this.preferences.settings!.theme;
+      input.onchange = async () => {
         try {
-          await this.actions.bridge.data({ type: 'set_theme', theme: input.value as Settings['theme'] });
-          this.preferences.settings!.theme = input.value as Settings['theme'];
-          this.preferences.applyTheme();
-        } catch (e) {
-          if (currentPanel()) $<HTMLInputElement>(`input[name="theme"][value="${old}"]`).checked = true;
-          throw e;
+          await this.actions.perform(async () => {
+            await this.actions.bridge.data({ type: 'set_theme', theme: input.value as Settings['theme'] });
+            this.preferences.settings!.theme = input.value as Settings['theme'];
+            this.preferences.applyTheme();
+          });
+        } finally {
+          syncThemeRadios();
         }
-      });
+      };
     }
 
     const tint = $<HTMLSelectElement>('.settings-content select[name="paper-tint"]');
@@ -115,18 +122,17 @@ export class SettingsPanel {
 
     const autostart = $('#autostart') as HTMLInputElement;
     autostart.checked = this.preferences.settings.autostart;
-    autostart.onchange = () => {
+    autostart.onchange = async () => {
       const value = autostart.checked;
-      void this.actions.perform(async () => {
-        try {
+      try {
+        await this.actions.perform(async () => {
           await this.actions.bridge.autostart(value);
           this.preferences.settings!.autostart = value;
           if (this.preferences.info) this.preferences.info.autostart_error = null;
-        } catch (e) {
-          if (currentPanel()) autostart.checked = !value;
-          throw e;
-        }
-      });
+        });
+      } finally {
+        if (currentPanel()) autostart.checked = Boolean(this.preferences.settings?.autostart);
+      }
     };
 
     const shortcutInput = $('#shortcut-input') as HTMLInputElement;
