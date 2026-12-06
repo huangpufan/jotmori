@@ -98,26 +98,8 @@ fn same_v1_rows(live: &Connection, backup: &Connection) -> rusqlite::Result<bool
         "SELECT * FROM versions ORDER BY id",
         "SELECT * FROM settings ORDER BY key",
     ] {
-        let mut left = live.prepare(query)?;
-        let mut right = backup.prepare(query)?;
-        let columns = left.column_count();
-        if columns != right.column_count() {
+        if !crate::maintenance::equal_rows(live, backup, query)? {
             return Ok(false);
-        }
-        let mut left = left.query([])?;
-        let mut right = right.query([])?;
-        loop {
-            match (left.next()?, right.next()?) {
-                (Some(a), Some(b)) => {
-                    for col in 0..columns {
-                        if a.get_ref(col)? != b.get_ref(col)? {
-                            return Ok(false);
-                        }
-                    }
-                }
-                (None, None) => break,
-                _ => return Ok(false),
-            }
         }
     }
     Ok(true)

@@ -65,7 +65,10 @@ fn whitespace_note_is_preserved_and_stored_selection_is_clamped_in_utf16() {
         .unwrap();
     store
         .conn()
-        .execute("UPDATE notes SET selection_start=-10, selection_end=100", [])
+        .execute(
+            "UPDATE notes SET selection_start=-10, selection_end=100",
+            [],
+        )
         .unwrap();
     let note = append(&mut store, "🙂", false);
     assert_eq!(note.content, "  \r\n\r\n🙂");
@@ -117,7 +120,9 @@ fn capture_snapshot_and_revision_protect_committed_edits() {
     assert!(store
         .save(&first.id, "racing edit", captured.revision, 0, 0)
         .is_err());
-    let stale = store.save(&first.id, "older", first.revision, 0, 0).unwrap();
+    let stale = store
+        .save(&first.id, "older", first.revision, 0, 0)
+        .unwrap();
     assert_eq!(stale["committed"], false);
     assert_eq!(store.get(&first.id).unwrap(), captured);
     let snapshot: (String, String) = store

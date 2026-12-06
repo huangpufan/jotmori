@@ -51,6 +51,7 @@ mod native {
         fn IsWindow(hwnd: Handle) -> i32;
         fn SetForegroundWindow(hwnd: Handle) -> i32;
         fn OpenClipboard(owner: Handle) -> i32;
+        fn GetClipboardSequenceNumber() -> u32;
         fn GetClipboardData(format: u32) -> Handle;
         fn CloseClipboard() -> i32;
     }
@@ -107,8 +108,12 @@ mod native {
         }
     }
 
+    pub fn clipboard_sequence() -> Option<u32> {
+        Some(unsafe { GetClipboardSequenceNumber() })
+    }
+
     /// Called only by an explicit capture action. The clipboard owns the returned HGLOBAL.
-    pub fn read_clipboard_text() -> Result<String, String> {
+    pub fn read_clipboard_text_for_sequence(expected_seq: Option<u32>) -> Result<String, String> {
         const CF_UNICODETEXT: u32 = 13;
         super::retry_clipboard_open(
             || {
@@ -122,6 +127,9 @@ mod native {
         )
         .map_err(|e| format!("Could not open the clipboard: {e}"))?;
         let _clipboard = OpenClipboardGuard;
+        // The open clipboard excludes other writers. Check before GetClipboardData,
+        // which may itself advance the sequence when the owner renders delayed text.
+        super::validate_sequence(expected_seq, clipboard_sequence())?;
         let memory = unsafe { GetClipboardData(CF_UNICODETEXT) };
         if memory.is_null() {
             return Err("The clipboard contains no Unicode text.".into());
@@ -161,7 +169,23 @@ unsafe fn decode_clipboard_text(start: *const u16, units: usize) -> Result<Strin
 }
 
 #[cfg(windows)]
-pub use native::{capture_foreground_window, read_clipboard_text, restore_foreground_window};
+pub use native::{
+    capture_foreground_window, clipboard_sequence, read_clipboard_text_for_sequence,
+    restore_foreground_window,
+};
+
+#[cfg(any(windows, test))]
+fn validate_sequence(expected: Option<u32>, observed: Option<u32>) -> Result<(), String> {
+    if expected.is_some() && (expected != observed || expected == Some(0)) {
+        return Err("Clipboard changed or is unavailable. Capture again.".into());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn clipboard_sequence() -> Option<u32> {
+    None
+}
 
 #[cfg(not(windows))]
 pub fn capture_foreground_window() -> ForegroundSnapshot {
@@ -172,13 +196,22 @@ pub fn capture_foreground_window() -> ForegroundSnapshot {
 pub fn restore_foreground_window(_snapshot: &ForegroundSnapshot) {}
 
 #[cfg(not(windows))]
-pub fn read_clipboard_text() -> Result<String, String> {
+pub fn read_clipboard_text_for_sequence(_expected_seq: Option<u32>) -> Result<String, String> {
     Err("Clipboard capture is supported on Windows only.".into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gesture_sequence_must_still_own_the_open_clipboard() {
+        assert!(validate_sequence(Some(42), Some(42)).is_ok());
+        assert!(validate_sequence(Some(42), Some(43)).is_err());
+        assert!(validate_sequence(Some(42), None).is_err());
+        assert!(validate_sequence(Some(0), Some(0)).is_err());
+        assert!(validate_sequence(None, Some(43)).is_ok());
+    }
 
     #[test]
     fn bounded_utf16_stops_at_nul_and_replaces_unpaired_surrogates() {
@@ -201,9 +234,11 @@ mod tests {
             unsafe { decode_clipboard_text(units.as_ptr(), units.len() - 1) }.unwrap(),
             "x"
         );
-        assert!(unsafe { decode_clipboard_text(units.as_ptr(), units.len()) }
-            .unwrap_err()
-            .contains("8 MiB"));
+        assert!(
+            unsafe { decode_clipboard_text(units.as_ptr(), units.len()) }
+                .unwrap_err()
+                .contains("8 MiB")
+        );
     }
 
     #[test]
@@ -237,7 +272,9 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn unsupported_capture_is_explicit() {
-        assert!(read_clipboard_text().unwrap_err().contains("Windows"));
+        assert!(read_clipboard_text_for_sequence(None)
+            .unwrap_err()
+            .contains("Windows"));
         restore_foreground_window(&capture_foreground_window());
     }
 }

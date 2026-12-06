@@ -1,5 +1,5 @@
 use super::{err, Result};
-use crate::{compute_title_and_preview, Note};
+use crate::compute_title_and_preview;
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -29,7 +29,7 @@ pub struct ImportReport {
     pub overwritten: usize,
 }
 
-pub(super) fn new_note(conn: &Connection, content: &str, reason: &str) -> Result<Note> {
+pub(super) fn new_note(conn: &Connection, content: &str, reason: &str) -> Result<(String, i64)> {
     let (title, preview) = compute_title_and_preview(content);
     let id = uuid::Uuid::new_v4().to_string();
     let updated_at = conn
@@ -41,16 +41,7 @@ pub(super) fn new_note(conn: &Connection, content: &str, reason: &str) -> Result
         )
         .map_err(err)?;
     record_snapshot(conn, &id, reason)?;
-    Ok(Note {
-        id,
-        content: content.into(),
-        updated_at,
-        revision: 0,
-        deleted_at: None,
-        selection_start: 0,
-        selection_end: 0,
-        starred: false,
-    })
+    Ok((id, updated_at))
 }
 fn record_snapshot(conn: &Connection, id: &str, reason: &str) -> Result<()> {
     conn.execute(
@@ -59,13 +50,7 @@ fn record_snapshot(conn: &Connection, id: &str, reason: &str) -> Result<()> {
         params![id, reason],
     )
     .map_err(err)?;
-    conn.execute(
-        "DELETE FROM versions WHERE note_id=?1 AND id NOT IN
-        (SELECT id FROM versions WHERE note_id=?1 ORDER BY id DESC LIMIT 200)",
-        [id],
-    )
-    .map_err(err)?;
-    Ok(())
+    crate::store::trim_versions(conn, id)
 }
 
 fn full_first_line(content: &str) -> &str {
@@ -110,9 +95,10 @@ impl<'a> LiveNotes<'a> {
             if !title_key.is_empty() && requested_titles.contains(title_key) {
                 let id: String = row.get(0).map_err(err)?;
                 let time: i64 = row.get(1).map_err(err)?;
-                let newer = index.titles.get(title_key).is_none_or(|(prev, other)| {
-                    time > *prev || (time == *prev && id < *other)
-                });
+                let newer = index
+                    .titles
+                    .get(title_key)
+                    .is_none_or(|(prev, other)| time > *prev || (time == *prev && id < *other));
                 if newer {
                     index.titles.insert(title_key.to_string(), (time, id));
                 }
@@ -140,7 +126,6 @@ pub fn import_files(
         if !ext.eq_ignore_ascii_case("md") && !ext.eq_ignore_ascii_case("txt") {
             return Err(format!("仅支持 .md 和 .txt：{}", file.filename));
         }
-        let (title, preview) = compute_title_and_preview(&file.content);
         let title_key = full_first_line(&file.content);
         let titled = !title_key.is_empty();
         let existing = live.titles.get(title_key).filter(|_| titled);
@@ -170,6 +155,7 @@ pub fn import_files(
                         report.skipped += 1;
                         continue;
                     }
+                    let (title, preview) = compute_title_and_preview(&file.content);
                     record_snapshot(&tx, id, "before_import")?;
                     tx.execute(
                         "UPDATE notes SET content=?2,title=?3,preview=?4,revision=revision+1,
@@ -185,15 +171,15 @@ pub fn import_files(
                 }
             }
         }
-        let note = new_note(&tx, &file.content, "import")?;
+        let (id, updated_at) = new_note(&tx, &file.content, "import")?;
         if !matches!(policy, ImportConflictPolicy::CreateNew) {
             live.exact.insert(&file.content);
             if titled {
                 live.titles
-                    .insert(title_key.to_string(), (note.updated_at, note.id.clone()));
+                    .insert(title_key.to_string(), (updated_at, id.clone()));
             }
         }
-        report.imported_ids.push(note.id);
+        report.imported_ids.push(id);
     }
     tx.commit().map_err(err)?;
     Ok(report)

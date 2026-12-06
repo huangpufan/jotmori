@@ -1,11 +1,8 @@
 use super::{
     atomic_fs::{free_space, size_if_present, suffix},
-    checks,
-    counts,
-    err,
+    checks, counts, err,
     import::new_note,
-    scalar,
-    Result,
+    scalar, Result,
 };
 use crate::Note;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -62,15 +59,24 @@ pub fn restore_version_as_new_note(
             |r| r.get(0),
         )
         .map_err(err)?;
-    let note = new_note(&tx, &content, "restore_as_new")?;
+    let (id, updated_at) = new_note(&tx, &content, "restore_as_new")?;
     tx.execute(
         "INSERT INTO settings(key,value) VALUES('active_id',?1)
          ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        [&note.id],
+        [&id],
     )
     .map_err(err)?;
     tx.commit().map_err(err)?;
-    Ok(note)
+    Ok(Note {
+        id,
+        updated_at,
+        content,
+        revision: 0,
+        deleted_at: None,
+        selection_start: 0,
+        selection_end: 0,
+        starred: false,
+    })
 }
 
 fn purge(conn: &Connection, targets: &[(&str, Option<i64>)]) -> Result<PurgeReport> {
@@ -121,6 +127,17 @@ pub fn purge_trashed_note_checked(
 pub fn empty_trash(conn: &mut Connection, expected_ids: &[String]) -> Result<PurgeReport> {
     empty_trash_checked(conn, expected_ids, None)
 }
+pub fn validate_trash_tokens(ids: &[String], tokens: &[TrashToken]) -> Result<()> {
+    let mut pending: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    if pending.len() != ids.len()
+        || ids.len() != tokens.len()
+        || !tokens.iter().all(|t| pending.remove(t.id.as_str()))
+    {
+        return Err("回收站内容已更改，请重新确认".into());
+    }
+    Ok(())
+}
+
 pub fn empty_trash_checked(
     conn: &mut Connection,
     expected_ids: &[String],
@@ -137,15 +154,11 @@ pub fn empty_trash_checked(
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(err)?;
     if let Some(tokens) = expected_tokens {
-        let mut expected = HashMap::with_capacity(tokens.len());
-        for token in tokens {
-            if expected
-                .insert(token.id.as_str(), token.deleted_at)
-                .is_some()
-            {
-                return Err("回收站内容已更改，请重新确认".into());
-            }
-        }
+        validate_trash_tokens(expected_ids, tokens)?;
+        let expected: HashMap<_, _> = tokens
+            .iter()
+            .map(|t| (t.id.as_str(), t.deleted_at))
+            .collect();
         if actual.len() != expected.len()
             || actual
                 .iter()

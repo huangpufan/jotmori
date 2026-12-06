@@ -22,7 +22,10 @@ fn scheme_context_tracks_raw_source_through_code_and_unicode_space() {
         extract_tags("a://b(#skip)\u{2003}「#一」\u{a0}`a://b`(#skip) https://x` `(#two) ](#skip)"),
         ["一", "two"]
     );
-    assert_eq!(extract_tags("` (#one) `` #hidden `` (#two)"), ["one", "two"]);
+    assert_eq!(
+        extract_tags("` (#one) `` #hidden `` (#two)"),
+        ["one", "two"]
+    );
 }
 
 fn window() -> Geometry {
@@ -65,7 +68,10 @@ fn invalid_displays_are_skipped_even_when_listed_first() {
         };
         let g = window();
         assert_eq!(bounds(&fit(&g, &[invalid])), bounds(&g));
-        assert_eq!(bounds(&fit(&g, &[invalid, PRIMARY])), (120, 0, 440.0, 560.0));
+        assert_eq!(
+            bounds(&fit(&g, &[invalid, PRIMARY])),
+            (120, 0, 440.0, 560.0)
+        );
     }
     let invalid = Geometry {
         width: f64::NAN,

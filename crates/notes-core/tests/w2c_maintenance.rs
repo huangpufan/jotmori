@@ -43,7 +43,10 @@ fn contents(conn: &Connection, sql: &str) -> Vec<Vec<Value>> {
 fn staging_exists(parent: &Path) -> bool {
     match parent.read_dir() {
         Ok(mut entries) => entries.any(|e| {
-            e.unwrap().file_name().to_string_lossy().starts_with(".jotmori-")
+            e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".jotmori-")
         }),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
         Err(e) => panic!("cannot inspect staging directory: {e}"),
@@ -170,6 +173,7 @@ fn hot_backup_under_continuous_writes_roundtrips_every_column() {
         format!("revision {}", concurrent.revision)
     );
     assert!(concurrent.revision >= 1);
+    verify_create_save_reopen(restored);
 }
 
 #[test]
@@ -207,9 +211,9 @@ fn restore_migrates_v1_and_leaves_the_input_intact() {
     let src = dir.path().join("old.db");
     let conn = Connection::open(&src).unwrap();
     conn.execute_batch("PRAGMA user_version=1;
-        CREATE TABLE notes(id TEXT PRIMARY KEY,content TEXT,revision INTEGER,updated_at INTEGER,
-            deleted_at INTEGER,selection_start INTEGER,selection_end INTEGER);
-        CREATE TABLE versions(id INTEGER PRIMARY KEY,note_id TEXT REFERENCES notes(id),content TEXT,created_at INTEGER,reason TEXT);
+        CREATE TABLE notes(id TEXT PRIMARY KEY,content TEXT NOT NULL DEFAULT '',revision INTEGER NOT NULL DEFAULT 0,updated_at INTEGER,
+            deleted_at INTEGER,selection_start INTEGER DEFAULT 0,selection_end INTEGER DEFAULT 0);
+        CREATE TABLE versions(id INTEGER PRIMARY KEY AUTOINCREMENT,note_id TEXT REFERENCES notes(id),content TEXT,created_at INTEGER,reason TEXT);
         CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);
         INSERT INTO notes VALUES('id','中文' || char(10) || 'preview',7,19,NULL,1,3);
         INSERT INTO versions VALUES(8,'id','early',17,'create');
@@ -235,6 +239,7 @@ fn restore_migrates_v1_and_leaves_the_input_intact() {
     assert_eq!(store.list("", false).unwrap()[0].preview, "preview");
     assert_eq!(store.version("id", 8).unwrap().content, "early");
     assert_eq!(store.setting("mode").unwrap().as_deref(), Some("v1"));
+    verify_create_save_reopen(store);
     assert_eq!(fs::read(&src).unwrap(), original);
     assert!(restore_backup_to_dir(&src, &target).is_err());
 }
@@ -529,4 +534,35 @@ fn integrity_and_disk_guard_precede_checkpoint_and_vacuum_reclaims_space() {
     assert_eq!(result.freed_bytes, result.before_bytes - result.after_bytes);
     assert!(result.freed_bytes > 0);
     assert_eq!(integrity_check(&conn, &path).unwrap().quick_check, "ok");
+}
+
+fn verify_create_save_reopen(mut store: Store) {
+    let path = store.path().to_owned();
+    let note = store.create().unwrap();
+    store.save(&note.id, "after restore", 1, 0, 0).unwrap();
+    drop(store);
+    assert_eq!(
+        Store::open(&path).unwrap().get(&note.id).unwrap().content,
+        "after restore"
+    );
+}
+
+#[test]
+fn restore_rejects_readable_but_unwritable_schema_before_publication() {
+    for damage in [
+        "ALTER TABLE settings RENAME TO old; CREATE TABLE settings AS SELECT * FROM old; DROP TABLE old",
+        "ALTER TABLE versions RENAME TO old; CREATE TABLE versions(id INTEGER PRIMARY KEY, note_id TEXT REFERENCES notes(id), content TEXT, created_at INTEGER, reason TEXT); DROP TABLE old",
+        "ALTER TABLE versions RENAME TO old; CREATE TABLE versions(id INTEGER PRIMARY KEY AUTOINCREMENT, note_id TEXT, content TEXT, created_at INTEGER, reason TEXT); DROP TABLE old",
+        "CREATE TRIGGER block_note_updates BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT, 'read-only notes'); END",
+    ] {
+        let (dir, src, conn) = database();
+        conn.execute_batch(damage).unwrap();
+        conn.execute_batch("PRAGMA journal_mode=DELETE").unwrap();
+        drop(conn);
+        let source_bytes = fs::read(&src).unwrap();
+        let target = dir.path().join("restored");
+        assert!(restore_backup_to_dir(&src, &target).is_err(), "{damage}");
+        assert_eq!(target.read_dir().unwrap().count(), 0);
+        assert_eq!(fs::read(&src).unwrap(), source_bytes);
+    }
 }

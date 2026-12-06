@@ -71,7 +71,8 @@ fn blank_first_lines_match_only_identical_content_and_literal_titles_still_match
 fn identical_overwrite_preserves_revision_timestamp_and_history() {
     let (_dir, _, mut db) = database();
     create(&mut db, "a\r\nbody");
-    db.execute("UPDATE notes SET updated_at=11,revision=9", []).unwrap();
+    db.execute("UPDATE notes SET updated_at=11,revision=9", [])
+        .unwrap();
     let report = import_files(
         &mut db,
         &[input("a\r\nbody")],
@@ -100,7 +101,8 @@ fn vacuum_checks_wal_budget_and_rejects_pinned_snapshot_before_compaction() {
     .unwrap();
     let reader = Store::open_readonly(&path).unwrap();
     reader.execute_batch("BEGIN; SELECT * FROM notes").unwrap();
-    db.execute_batch("UPDATE notes SET content=zeroblob(1048576)").unwrap();
+    db.execute_batch("UPDATE notes SET content=zeroblob(1048576)")
+        .unwrap();
     let before = integrity_check(&db, &path).unwrap();
     let old_budget = before.db_bytes * 22 / 10 + 4 * 1024 * 1024;
     assert!(vacuum_database(&mut db, &path, Some(old_budget))
@@ -168,7 +170,10 @@ fn restore_rolls_back_note_and_snapshot_when_activation_fails() {
         assert_eq!(count, 1);
     }
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.setting("active_id").unwrap().as_deref(), Some("original"));
+    assert_eq!(
+        store.setting("active_id").unwrap().as_deref(),
+        Some("original")
+    );
     db.execute_batch("DROP TRIGGER fail").unwrap();
     let restored = restore_version_as_new_note(&mut db, &id, 1).unwrap();
     assert_eq!(store.setting("active_id").unwrap(), Some(restored.id));

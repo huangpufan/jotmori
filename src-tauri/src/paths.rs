@@ -143,27 +143,10 @@ pub(super) fn resolve_confined_path(
 fn valid_windows_component(name: &std::ffi::OsStr) -> bool {
     // DOS aliases and alternate data streams do not denote ordinary child entries.
     let name = name.to_string_lossy();
-    let stem = name
-        .split('.')
-        .next()
-        .unwrap_or("")
-        .trim_end()
-        .to_uppercase();
     !(name.ends_with([' ', '.'])
         || name.contains([':', '/', '\\', '<', '>', '"', '|', '?', '*'])
         || name.chars().any(char::is_control)
-        || matches!(
-            stem.as_str(),
-            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-        )
-        || ["COM", "LPT"].iter().any(|p| {
-            stem.strip_prefix(p).is_some_and(|n| {
-                matches!(
-                    n,
-                    "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                )
-            })
-        }))
+        || notes_core::maintenance::is_windows_reserved_device_stem(&name))
 }
 
 pub(super) fn backup_source(data_dir: &Path, backup_path: String) -> Result<PathBuf> {
@@ -275,7 +258,10 @@ mod tests {
         fs::create_dir(&backups).unwrap();
         let copy = backups.join("copy.db");
         fs::write(&copy, b"backup").unwrap();
-        let mixed = format!(r"{}\BACKUPS\copy.db", dir.0.display().to_string().to_ascii_uppercase());
+        let mixed = format!(
+            r"{}\BACKUPS\copy.db",
+            dir.0.display().to_string().to_ascii_uppercase()
+        );
         for absolute in [mixed.as_str(), mixed.strip_prefix(r"\\?\").unwrap()] {
             assert_eq!(backup_source(&dir.0, absolute.into()).unwrap(), copy);
             let new = format!(r"{}\new.md", absolute.rsplit_once('\\').unwrap().0);
@@ -284,7 +270,10 @@ mod tests {
                 backups.join("new.md")
             );
         }
-        assert_eq!(backup_source(&dir.0, r"BACKUPS\copy.db".into()).unwrap(), copy);
+        assert_eq!(
+            backup_source(&dir.0, r"BACKUPS\copy.db".into()).unwrap(),
+            copy
+        );
     }
 
     #[cfg(windows)]

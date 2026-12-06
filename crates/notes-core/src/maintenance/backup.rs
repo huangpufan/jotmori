@@ -1,11 +1,6 @@
 use super::{
     atomic_fs::{no_sidecars, protect_source, publish_new, suffix, Temp},
-    checks,
-    counts,
-    err,
-    scalar,
-    ExistingFile,
-    Result,
+    checks, counts, err, scalar, ExistingFile, Result,
 };
 use crate::Store;
 use rusqlite::{
@@ -42,7 +37,7 @@ pub struct RestoreReport {
     pub schema_version: i64,
 }
 
-fn validate(conn: &Connection) -> Result<(String, bool)> {
+pub(super) fn validate(conn: &Connection) -> Result<(String, bool)> {
     let (quick, fk) = checks(conn)?;
     if quick != "ok" || !fk {
         return Err(format!(
@@ -160,6 +155,60 @@ pub(super) fn verified_backup(
     })
 }
 
+// Exercise the same INSERT, snapshot and settings upsert as CreateNote. Deleting and
+// reinserting the private snapshot distinguishes AUTOINCREMENT from rowid reuse.
+fn probe_writes(conn: &mut Connection) -> Result<()> {
+    let mut probe = conn.savepoint().map_err(err)?;
+    let identity: bool = scalar(
+        &probe,
+        "SELECT
+        (SELECT group_concat(name) FROM pragma_table_info('notes') WHERE pk > 0) IS 'id'
+        AND EXISTS (SELECT 1 FROM pragma_foreign_key_list('versions')
+           WHERE [table]='notes' AND [from]='note_id' AND [to]='id')",
+    )?;
+    if !identity {
+        return Err("备份缺少便签主键或版本外键".into());
+    }
+    let note = crate::store::insert_note(&probe)?;
+    crate::store::set_active(&probe, &note.id)?;
+    let updated = probe
+        .execute(
+            "UPDATE notes SET content=?1, revision=?2, updated_at=?3, selection_start=?4,
+             selection_end=?5, title=?6, preview=?7 WHERE id=?8 AND revision<?2",
+            rusqlite::params!["probe", 1_i64, 1_i64, 5_i64, 5_i64, "probe", "", &note.id],
+        )
+        .map_err(err)?;
+    let readback: (String, i64) = probe
+        .query_row(
+            "SELECT content, revision FROM notes WHERE id=?1",
+            [&note.id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(err)?;
+    if updated != 1 || readback.0 != "probe" || readback.1 != 1 {
+        return Err("备份无法正常保存正文更新".into());
+    }
+    let first: i64 = probe
+        .query_row(
+            "DELETE FROM versions WHERE note_id=?1 RETURNING id",
+            [&note.id],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
+    let next: i64 = probe
+        .query_row(
+            "INSERT INTO versions(note_id,content,created_at,reason)
+        VALUES(?1,'',0,'create') RETURNING id",
+            [&note.id],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
+    if next <= first {
+        return Err("备份的历史版本编号不能单调递增".into());
+    }
+    probe.rollback().map_err(err)
+}
+
 /// Restore into an unused database slot. A running Store may still own an existing main file.
 pub fn restore_backup_to_dir(backup_db: &Path, target_dir: &Path) -> Result<RestoreReport> {
     let source = Store::open_readonly(backup_db)?;
@@ -205,9 +254,10 @@ pub fn restore_backup_to_dir(backup_db: &Path, target_dir: &Path) -> Result<Rest
     // Exercise the production migration before publication. The source is the v1 rollback copy.
     let rollback_cleanup = Temp(suffix(&temp.0, ".v1.bak"));
     {
-        let store = Store::open(&temp.0)?;
+        let mut store = Store::open(&temp.0)?;
         store.settings()?;
         store.list("", false)?;
+        probe_writes(store.conn_mut())?;
     }
     let staged = Connection::open(&temp.0).map_err(err)?;
     staged
@@ -217,7 +267,9 @@ pub fn restore_backup_to_dir(backup_db: &Path, target_dir: &Path) -> Result<Rest
     let (notes_count, versions_count) = counts(&staged)?;
     let schema_version = scalar(&staged, "PRAGMA user_version")?;
     if scalar::<i64>(&staged, "PRAGMA application_id")? == i64::from(super::auto_backup::AUTO_ID) {
-        staged.pragma_update(None, "application_id", 0).map_err(err)?;
+        staged
+            .pragma_update(None, "application_id", 0)
+            .map_err(err)?;
     }
     staged.close().map_err(|(_, e)| err(e))?;
     drop(rollback_cleanup);

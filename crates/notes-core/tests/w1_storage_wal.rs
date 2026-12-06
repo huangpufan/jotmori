@@ -198,7 +198,10 @@ fn wal_readonly_connection_serves_list_while_writer_commits_on_real_file() {
     let path = dir.path().join("notes.db");
     let db = Database::new(path.clone());
     assert_eq!(list(&db, ""), json!([]));
-    let boot = block_on(db.request(Request::Bootstrap { include_notes: None })).unwrap();
+    let boot = block_on(db.request(Request::Bootstrap {
+        include_notes: None,
+    }))
+    .unwrap();
     let id = boot["active"]["id"].as_str().unwrap().to_owned();
     let text = "税AbC/发票%_📝";
     block_on(db.request(Request::SaveNote {
@@ -295,7 +298,10 @@ fn reader_retries_its_own_open_after_writer_is_ready() {
         deleted: false,
     };
     let db = Database::new(path.clone());
-    block_on(db.request(Request::Bootstrap { include_notes: None })).unwrap();
+    block_on(db.request(Request::Bootstrap {
+        include_notes: None,
+    }))
+    .unwrap();
     // Hide the whole directory (including WAL sidecars) before the reader's first open.
     let hidden = dir.path().join("moved");
     fs::rename(&parent, &hidden).unwrap();
@@ -308,7 +314,11 @@ fn reader_retries_its_own_open_after_writer_is_ready() {
 fn bounded_preview_and_single_bootstrap_scan() {
     let dir = tempdir().unwrap();
     let mut s = Store::open(&dir.path().join("notes.db")).unwrap();
-    let boot = s.dispatch(Request::Bootstrap { include_notes: None }).unwrap();
+    let boot = s
+        .dispatch(Request::Bootstrap {
+            include_notes: None,
+        })
+        .unwrap();
     let id = boot["active"]["id"].as_str().unwrap();
     let title = "税".repeat(80);
     let content = format!("  {title}📝  \r\n{}", "发票📝\r\n\n".repeat(16_384));
@@ -320,7 +330,11 @@ fn bounded_preview_and_single_bootstrap_scan() {
         (title.clone(), preview.clone())
     );
     s.save(id, &content, 1, 0, 0).unwrap();
-    let boot = s.dispatch(Request::Bootstrap { include_notes: None }).unwrap();
+    let boot = s
+        .dispatch(Request::Bootstrap {
+            include_notes: None,
+        })
+        .unwrap();
     let summaries = boot["notes"].as_array().unwrap();
     assert_eq!(summaries.len(), 1);
     assert_eq!(summaries[0]["title"], title);

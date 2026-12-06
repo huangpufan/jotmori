@@ -1,4 +1,4 @@
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -285,7 +285,9 @@ impl Store {
                         }
                     };
                     settings.active_id.clone_from(&active.id);
-                    return Ok(json!({"notes": Vec::<Summary>::new(), "active": active, "settings": settings}));
+                    return Ok(
+                        json!({"notes": Vec::<Summary>::new(), "active": active, "settings": settings}),
+                    );
                 }
                 let mut notes = self.list("", false)?;
                 let active = if notes.iter().any(|n| n.id == settings.active_id) {
@@ -336,22 +338,31 @@ impl Store {
                 selection_start,
                 selection_end,
             } => {
-                let changed = self.conn.query_row(
-                    "SELECT CASE WHEN revision=?2 AND deleted_at IS NULL
+                let changed =
+                    self.conn
+                        .query_row(
+                            "SELECT CASE WHEN revision=?2 AND deleted_at IS NULL
                         AND (selection_start<>?3 OR selection_end<>?4) THEN content END
                      FROM notes WHERE id=?1",
-                    params![id, revision, selection_start, selection_end],
-                    |row| {
-                        Ok(row.get_ref(0)?.as_str_or_null()?.map(|content| {
-                            selection(content, selection_start, selection_end)
-                        }))
-                    },
-                ).optional().map_err(db_error)?.ok_or("找不到这篇便签")?;
+                            params![id, revision, selection_start, selection_end],
+                            |row| {
+                                Ok(row.get_ref(0)?.as_str_or_null()?.map(|content| {
+                                    selection(content, selection_start, selection_end)
+                                }))
+                            },
+                        )
+                        .optional()
+                        .map_err(db_error)?
+                        .ok_or("找不到这篇便签")?;
                 if let Some((start, end)) = changed {
-                    self.conn.execute("UPDATE notes SET selection_start=?1, selection_end=?2
+                    self.conn
+                        .execute(
+                            "UPDATE notes SET selection_start=?1, selection_end=?2
                         WHERE id=?3 AND revision=?4 AND deleted_at IS NULL
                         AND (selection_start<>?1 OR selection_end<>?2)",
-                        params![start, end, id, revision]).map_err(db_error)?;
+                            params![start, end, id, revision],
+                        )
+                        .map_err(db_error)?;
                 }
                 Ok(Value::Null)
             }
@@ -615,11 +626,17 @@ impl Store {
         if note.deleted_at.is_some() {
             return Err("这篇便签已在回收站，请先恢复".into());
         }
-        if revision <= note.revision {
-            if revision == note.revision && content != note.content {
-                return Err("修订冲突：同一修订不能保存不同的文字".into());
-            }
-            return Ok(json!({"revision":note.revision,"committed":revision == note.revision,"wrote":false}));
+        if revision == note.revision && content == note.content {
+            return Ok(json!({"revision":note.revision,"committed":true,"wrote":false}));
+        }
+        if base_revision.is_some_and(|base| base > note.revision) {
+            return Err("修订冲突：基线修订超前于已保存版本".into());
+        }
+        if revision == note.revision {
+            return Err("修订冲突：同一修订不能保存不同的文字".into());
+        }
+        if revision < note.revision {
+            return Ok(json!({"revision":note.revision,"committed":false,"wrote":false}));
         }
         if let Some(base) = base_revision {
             let same_writer = writer_id.is_some()
@@ -646,10 +663,8 @@ impl Store {
         )
         .map_err(db_error)?;
         tx.commit().map_err(db_error)?;
-        self.last_writer.insert(
-            id.to_string(),
-            (revision, writer_id.map(str::to_string)),
-        );
+        self.last_writer
+            .insert(id.to_string(), (revision, writer_id.map(str::to_string)));
         Ok(json!({"revision":revision,"committed":true,"wrote":true}))
     }
     pub fn list(&self, query: &str, deleted: bool) -> Result<Vec<Summary>> {
@@ -728,19 +743,27 @@ impl Store {
         Ok(json!({ "note": note, "created": created }))
     }
     pub fn settings(&self) -> Result<Settings> {
-        let mut stmt = self.conn.prepare_cached("SELECT key, value FROM settings").map_err(db_error)?;
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT key, value FROM settings")
+            .map_err(db_error)?;
         let mut values = stmt
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
             .map_err(db_error)?
             .collect::<rusqlite::Result<HashMap<_, _>>>()
             .map_err(db_error)?;
-        let font_size = values.remove("font_size")
+        let font_size = values
+            .remove("font_size")
             .and_then(|v| v.parse::<i64>().ok())
             .map(|n| n.clamp(12, 28))
             .unwrap_or(16);
         Ok(Settings {
             theme: values.remove("theme").unwrap_or_else(|| "system".into()),
-            shortcut: values.remove("shortcut").unwrap_or_else(|| "Ctrl+Alt+N".into()),
+            shortcut: values
+                .remove("shortcut")
+                .unwrap_or_else(|| "Ctrl+Alt+N".into()),
             pinned: values.remove("pinned").as_deref() == Some("true"),
             autostart: values.remove("autostart").as_deref() == Some("true"),
             active_id: values.remove("active_id").unwrap_or_default(),
@@ -814,6 +837,17 @@ pub(super) fn recent_tray_notes(conn: &Connection, limit: u32) -> Result<Vec<(St
     rows.collect::<rusqlite::Result<_>>().map_err(db_error)
 }
 
+fn read_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<Summary> {
+    Ok(Summary {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        preview: r.get(2)?,
+        updated_at: r.get(3)?,
+        deleted_at: r.get(4)?,
+        starred: r.get(5)?,
+    })
+}
+
 pub(super) fn list_notes(conn: &Connection, query: &str, deleted: bool) -> Result<Vec<Summary>> {
     let (scope, order) = if deleted {
         ("deleted_at IS NOT NULL", "updated_at DESC, id")
@@ -823,18 +857,7 @@ pub(super) fn list_notes(conn: &Connection, query: &str, deleted: bool) -> Resul
     if query.is_empty() {
         let sql = format!("SELECT id, title, preview, updated_at, deleted_at, starred FROM notes WHERE {scope} ORDER BY {order}");
         let mut stmt = conn.prepare_cached(&sql).map_err(db_error)?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok(Summary {
-                    id: r.get(0)?,
-                    title: r.get(1)?,
-                    preview: r.get(2)?,
-                    updated_at: r.get(3)?,
-                    deleted_at: r.get(4)?,
-                    starred: r.get(5)?,
-                })
-            })
-            .map_err(db_error)?;
+        let rows = stmt.query_map([], read_summary).map_err(db_error)?;
         return rows.collect::<rusqlite::Result<_>>().map_err(db_error);
     }
     let (filter, arg, sql_is_exact, mut matches) = crate::search::sql_filter_and_match(query);
@@ -842,16 +865,7 @@ pub(super) fn list_notes(conn: &Connection, query: &str, deleted: bool) -> Resul
         let sql = format!("SELECT id, title, preview, updated_at, deleted_at, starred FROM notes WHERE {scope}{filter} ORDER BY {order}");
         let mut stmt = conn.prepare_cached(&sql).map_err(db_error)?;
         let rows = stmt
-            .query_map(rusqlite::params_from_iter(arg.as_deref()), |r| {
-                Ok(Summary {
-                    id: r.get(0)?,
-                    title: r.get(1)?,
-                    preview: r.get(2)?,
-                    updated_at: r.get(3)?,
-                    deleted_at: r.get(4)?,
-                    starred: r.get(5)?,
-                })
-            })
+            .query_map(rusqlite::params_from_iter(arg.as_deref()), read_summary)
             .map_err(db_error)?;
         return rows.collect::<rusqlite::Result<_>>().map_err(db_error);
     }
@@ -870,19 +884,12 @@ pub(super) fn list_notes(conn: &Connection, query: &str, deleted: bool) -> Resul
         if !matches(text) {
             continue;
         }
-        out.push(Summary {
-            id: r.get(0).map_err(db_error)?,
-            title: r.get(1).map_err(db_error)?,
-            preview: r.get(2).map_err(db_error)?,
-            updated_at: r.get(3).map_err(db_error)?,
-            deleted_at: r.get(4).map_err(db_error)?,
-            starred: r.get(5).map_err(db_error)?,
-        });
+        out.push(read_summary(r).map_err(db_error)?);
     }
     Ok(out)
 }
 
-fn insert_note(tx: &Transaction<'_>) -> Result<Note> {
+pub(crate) fn insert_note(tx: &Connection) -> Result<Note> {
     let id = uuid::Uuid::new_v4().to_string();
     let (title, preview) = compute_title_and_preview("");
     tx.execute(
@@ -894,7 +901,7 @@ fn insert_note(tx: &Transaction<'_>) -> Result<Note> {
     snapshot(tx, &note, "create")?;
     Ok(note)
 }
-fn set_active(tx: &Transaction<'_>, id: &str) -> Result<()> {
+pub(crate) fn set_active(tx: &Connection, id: &str) -> Result<()> {
     tx.execute("INSERT INTO settings(key,value) VALUES('active_id',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [id]).map_err(db_error)?;
     Ok(())
 }
@@ -913,9 +920,11 @@ fn read_note(conn: &Connection, id: &str) -> Result<Note> {
 }
 pub(crate) fn list_versions(conn: &Connection, id: &str) -> Result<Vec<Version>> {
     let exists: bool = conn
-        .query_row("SELECT EXISTS(SELECT 1 FROM notes WHERE id=?1)", [id], |r| {
-            r.get(0)
-        })
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM notes WHERE id=?1)",
+            [id],
+            |r| r.get(0),
+        )
         .map_err(db_error)?;
     if !exists {
         return Err("找不到这篇便签".into());
@@ -967,7 +976,7 @@ fn require_revision(note: &Note, revision: i64) -> Result<()> {
     }
     Ok(())
 }
-fn snapshot(tx: &Transaction<'_>, note: &Note, reason: &str) -> Result<bool> {
+fn snapshot(tx: &Connection, note: &Note, reason: &str) -> Result<bool> {
     let last: Option<String> = tx
         .query_row(
             "SELECT content FROM versions WHERE note_id=?1 ORDER BY id DESC LIMIT 1",
@@ -984,8 +993,19 @@ fn snapshot(tx: &Transaction<'_>, note: &Note, reason: &str) -> Result<bool> {
         params![note.id, note.content, now(), reason],
     )
     .map_err(db_error)?;
-    tx.execute("DELETE FROM versions WHERE note_id=?1 AND id NOT IN (SELECT id FROM versions WHERE note_id=?1 ORDER BY id DESC LIMIT 200)",[&note.id]).map_err(db_error)?;
+    trim_versions(tx, &note.id)?;
     Ok(true)
+}
+
+pub(crate) fn trim_versions(conn: &Connection, id: &str) -> Result<()> {
+    const MAX_VERSIONS: i64 = 200;
+    conn.execute(
+        "DELETE FROM versions WHERE note_id=?1 AND id NOT IN
+        (SELECT id FROM versions WHERE note_id=?1 ORDER BY id DESC LIMIT ?2)",
+        params![id, MAX_VERSIONS],
+    )
+    .map_err(db_error)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -998,11 +1018,20 @@ mod tests {
     fn tray_query_uses_the_v2_order_index_without_a_sort() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("notes.db")).unwrap();
-        let mut explain = store.conn().prepare(&format!("EXPLAIN QUERY PLAN {RECENT_TRAY_SQL}")).unwrap();
-        let plan: Vec<String> = explain.query_map([5], |row| row.get(3))
-            .unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        let mut explain = store
+            .conn()
+            .prepare(&format!("EXPLAIN QUERY PLAN {RECENT_TRAY_SQL}"))
+            .unwrap();
+        let plan: Vec<String> = explain
+            .query_map([5], |row| row.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
         assert_eq!(plan.len(), 1, "{plan:?}");
-        assert!(plan[0].contains("SEARCH notes USING INDEX notes_order"), "{plan:?}");
+        assert!(
+            plan[0].contains("SEARCH notes USING INDEX notes_order"),
+            "{plan:?}"
+        );
     }
 
     #[test]

@@ -7,22 +7,22 @@ mod export;
 mod hygiene;
 mod import;
 
-pub use atomic_fs::ExistingFile;
-pub(crate) use atomic_fs::Temp;
 #[cfg(windows)]
 pub use atomic_fs::windows_name_eq;
-pub use auto_backup::{list_backups, run_rolling_backup, BackupEntry};
+pub use atomic_fs::ExistingFile;
+pub(crate) use atomic_fs::Temp;
+pub use auto_backup::{list_backups, run_rolling_backup, run_rolling_backup_at, BackupEntry};
 pub use backup::{
     hot_backup, hot_backup_with_policy, restore_backup_to_dir, BackupReport, RestoreReport,
 };
 pub use export::{
     export_all_zip, export_all_zip_with_policy, export_note_markdown,
-    export_note_markdown_with_policy, ExportReport,
+    export_note_markdown_with_policy, is_windows_reserved_device_stem, ExportReport,
 };
 pub use hygiene::{
     empty_trash, empty_trash_checked, integrity_check, purge_trashed_note,
-    purge_trashed_note_checked, restore_version_as_new_note, vacuum_database, IntegrityReport,
-    PurgeReport, TrashToken, VacuumReport,
+    purge_trashed_note_checked, restore_version_as_new_note, vacuum_database,
+    validate_trash_tokens, IntegrityReport, PurgeReport, TrashToken, VacuumReport,
 };
 pub use import::{import_files, ImportConflictPolicy, ImportInput, ImportReport};
 
@@ -62,4 +62,28 @@ fn checks(conn: &Connection) -> Result<(String, bool)> {
         .map_err(err)?
         .is_none();
     Ok((messages.join("\n"), foreign_key_ok))
+}
+
+pub(crate) fn equal_rows(a: &Connection, b: &Connection, sql: &str) -> rusqlite::Result<bool> {
+    let mut left = a.prepare(sql)?;
+    let mut right = b.prepare(sql)?;
+    let columns = left.column_count();
+    if columns != right.column_count() {
+        return Ok(false);
+    }
+    let mut left = left.query([])?;
+    let mut right = right.query([])?;
+    loop {
+        match (left.next()?, right.next()?) {
+            (None, None) => return Ok(true),
+            (Some(a), Some(b)) => {
+                for i in 0..columns {
+                    if a.get_ref(i)? != b.get_ref(i)? {
+                        return Ok(false);
+                    }
+                }
+            }
+            _ => return Ok(false),
+        }
+    }
 }

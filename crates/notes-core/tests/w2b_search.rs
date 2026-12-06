@@ -313,33 +313,88 @@ fn sql_prefilter_agrees_with_a_folded_source_oracle() {
 }
 
 #[test]
+fn title_limit_fetches_only_winners_from_the_ranking_snapshot() {
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    let (_dir, write, mut read) = database();
+    for (id, title) in [("c", "K"), ("b", "K"), ("a", "K"), ("d", "k"), ("z", "Z")] {
+        note(&write, id, &format!("{title}\n🙂 #before"), 1, false, None);
+    }
+    let fetches = Arc::new(AtomicUsize::new(0));
+    let count = fetches.clone();
+    read.trace_v2(
+        TraceEventCodes::SQLITE_TRACE_STMT,
+        Some(move |event: TraceEvent<'_>| {
+            if let TraceEvent::Stmt(_, sql) = event {
+                if sql.contains("FROM notes WHERE id=?1")
+                    && count.fetch_add(1, Ordering::Relaxed) == 0
+                {
+                    write
+                        .execute("UPDATE notes SET content='after', revision=18", [])
+                        .unwrap();
+                }
+            }
+        }),
+    )
+    .unwrap();
+    let hits = search_notes(
+        &read,
+        &SearchParams {
+            sort_by_title: true,
+            limit: Some(2),
+            ..params("before")
+        },
+    )
+    .unwrap();
+    assert_eq!(fetches.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        hits.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(),
+        ["a", "b"]
+    );
+    for hit in hits {
+        assert_eq!(
+            (hit.revision, hit.tags, hit.match_start_utf16),
+            (17, vec!["before".to_string()], 6)
+        );
+    }
+}
+
+#[test]
 fn history_cancels_during_one_notes_timeline_without_publishing_a_partial_interval() {
     use rusqlite::trace::TraceEventCodes;
     use std::sync::{atomic::Ordering, Arc};
     let (_dir, write, mut read) = database();
     note(&write, "a", "现稿", 1, false, None);
     write.execute_batch("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<20)
-        INSERT INTO versions(note_id, content, reason, created_at) SELECT 'a','发票','idle',i FROM n").unwrap();
-    // Warm schema loading so the trace counts result rows, not SQLite schema reads.
-    assert_eq!(
-        read.query_row("SELECT count(*) FROM versions", [], |r| r.get::<_, i64>(0))
-            .unwrap(),
-        20
-    );
+        INSERT INTO versions(note_id, content, reason, created_at) SELECT 'a',CASE WHEN i=1 THEN '发票' ELSE 'later' END,'idle',i FROM n").unwrap();
     let cancel = Arc::new(AtomicBool::new(false));
     let interrupt = Arc::clone(&cancel);
     let mut rows = 0;
-    // Drive cancellation from actual SQLite row production without timing sleeps.
+    // Count only timeline rows. Statement setup and detail reads are immaterial.
     read.trace_v2(
         TraceEventCodes::SQLITE_TRACE_ROW,
-        Some(move |_: rusqlite::trace::TraceEvent<'_>| {
-            rows += 1;
-            if rows == 8 {
-                interrupt.store(true, Ordering::Relaxed);
+        Some(move |event: rusqlite::trace::TraceEvent<'_>| {
+            if let rusqlite::trace::TraceEvent::Row(stmt) = event {
+                if stmt
+                    .sql()
+                    .contains("FROM versions WHERE note_id=?1 ORDER BY")
+                {
+                    rows += 1;
+                    if rows == 8 {
+                        interrupt.store(true, Ordering::Relaxed);
+                    }
+                }
             }
         }),
     )
     .unwrap();
+    // Nineteen consecutive matching versions; only the newest should be visited.
+    let newest = search_history(&read, "later", 20, Some(&cancel)).unwrap();
+    assert!(!newest.cancelled);
+    assert_eq!(newest.hits[0].version_id, 20);
     let found = search_history(&read, "发票", 20, Some(&cancel)).unwrap();
     assert!(found.cancelled);
     assert!((1..20).contains(&found.scanned_versions));

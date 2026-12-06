@@ -165,9 +165,15 @@ fn worker_serializes_concurrent_requests_and_recovers_from_initial_open_failure(
     let blocking = dir.path().join("folder");
     std::fs::write(&blocking, "not a folder").unwrap();
     let db = Database::new(blocking.join("notes.db"));
-    assert!(futures_executor::block_on(db.request(Request::Bootstrap { include_notes: None })).is_err());
+    assert!(futures_executor::block_on(db.request(Request::Bootstrap {
+        include_notes: None
+    }))
+    .is_err());
     std::fs::remove_file(&blocking).unwrap();
-    let boot = futures_executor::block_on(db.request(Request::Bootstrap { include_notes: None })).unwrap();
+    let boot = futures_executor::block_on(db.request(Request::Bootstrap {
+        include_notes: None,
+    }))
+    .unwrap();
     let id = boot["active"]["id"].as_str().unwrap().to_string();
     let jobs: Vec<_> = (1..=50)
         .rev()

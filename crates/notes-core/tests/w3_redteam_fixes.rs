@@ -171,19 +171,51 @@ fn stale_editor_cannot_overwrite_confirmed_capture_on_next_keystroke() {
 
     // Pipelined saves from the same writer descending from rev2 SUCCEED.
     let ok1 = store
-        .save_checked(&id, "base\n\ncaptured A", rev2 + 1, 0, 0, Some(rev2), Some("s2"))
+        .save_checked(
+            &id,
+            "base\n\ncaptured A",
+            rev2 + 1,
+            0,
+            0,
+            Some(rev2),
+            Some("s2"),
+        )
         .unwrap();
     assert_eq!(ok1["committed"], true);
     assert_eq!(ok1["wrote"], true);
     let ok2 = store
-        .save_checked(&id, "base\n\ncaptured AB", rev2 + 2, 0, 0, Some(rev2), Some("s2"))
+        .save_checked(
+            &id,
+            "base\n\ncaptured AB",
+            rev2 + 2,
+            0,
+            0,
+            Some(rev2),
+            Some("s2"),
+        )
         .unwrap();
     assert_eq!(ok2["committed"], true);
     assert_eq!(ok2["wrote"], true);
 
+    for writer in ["s2", "another"] {
+        assert_eq!(
+            store
+                .save_checked(&id, "future", rev2 + 3, 0, 0, Some(rev2 + 5), Some(writer))
+                .unwrap_err(),
+            "修订冲突：基线修订超前于已保存版本"
+        );
+    }
     // Identical replay reports committed=true, wrote=false.
     let replay = store
-        .save_checked(&id, "base\n\ncaptured AB", rev2 + 2, 0, 0, Some(rev2), Some("s2"))
+        .save_checked(
+            &id,
+            "base\n\ncaptured AB",
+            rev2 + 2,
+            0,
+            0,
+            Some(rev2 + 5),
+            Some("s2"),
+        )
         .unwrap();
     assert_eq!(replay["committed"], true);
     assert_eq!(replay["wrote"], false);
@@ -216,7 +248,10 @@ fn stale_trash_confirmation_cannot_purge_retrashed_revision() {
         })
         .unwrap();
     let t_no_edit = store.get(&note.id).unwrap().deleted_at.unwrap();
-    assert!(t_no_edit > t1, "re-trashing without edit must advance deleted_at");
+    assert!(
+        t_no_edit > t1,
+        "re-trashing without edit must advance deleted_at"
+    );
     assert!(store
         .dispatch(Request::PurgeNote {
             id: note.id.clone(),
@@ -258,6 +293,24 @@ fn stale_trash_confirmation_cannot_purge_retrashed_revision() {
         .is_err());
     assert_eq!(store.get(&note.id).unwrap().content, "v2 important");
 
+    for (ids, token_ids) in [
+        (vec!["other"], vec![note.id.as_str()]),
+        (vec![note.id.as_str(); 2], vec![note.id.as_str(); 2]),
+    ] {
+        let tokens = token_ids
+            .into_iter()
+            .map(|id| maintenance::TrashToken {
+                id: id.into(),
+                deleted_at: t2,
+            })
+            .collect();
+        assert!(store
+            .dispatch(Request::EmptyTrash {
+                expected_ids: ids.into_iter().map(String::from).collect(),
+                expected_tokens: Some(tokens),
+            })
+            .is_err());
+    }
     // Fresh token t2 succeeds.
     let report = store
         .dispatch(Request::PurgeNote {
@@ -317,7 +370,10 @@ fn import_conflict_uses_full_first_line_not_truncated_title() {
     .unwrap();
     assert_eq!(r3.overwritten, 1);
     assert_eq!(r3.imported_ids, vec![r1.imported_ids[0].clone()]);
-    assert_eq!(store.get(&r1.imported_ids[0]).unwrap().content, updated_first);
+    assert_eq!(
+        store.get(&r1.imported_ids[0]).unwrap().content,
+        updated_first
+    );
 }
 
 #[test]
@@ -393,7 +449,10 @@ fn reader_search_handles_backlinks_open_tasks_global_title_sort_and_lightweight_
     let bl_arr = bl.as_array().unwrap();
     assert_eq!(bl_arr.len(), 1);
     assert_eq!(bl_arr[0]["id"], oldest_id);
-    assert!(bl_arr[0]["match_end_utf16"].as_u64().unwrap() > bl_arr[0]["match_start_utf16"].as_u64().unwrap());
+    assert!(
+        bl_arr[0]["match_end_utf16"].as_u64().unwrap()
+            > bl_arr[0]["match_start_utf16"].as_u64().unwrap()
+    );
 
     // Open-task search skips fenced code and returns exact UTF-16 jump range.
     let tasks = futures_executor::block_on(db.request(Request::SearchNotes {
@@ -410,12 +469,13 @@ fn reader_search_handles_backlinks_open_tasks_global_title_sort_and_lightweight_
     let t_arr = tasks.as_array().unwrap();
     assert_eq!(t_arr.len(), 1);
     assert_eq!(t_arr[0]["id"], oldest_id);
-    assert!(t_arr[0]["match_end_utf16"].as_u64().unwrap() > t_arr[0]["match_start_utf16"].as_u64().unwrap());
+    assert!(
+        t_arr[0]["match_end_utf16"].as_u64().unwrap()
+            > t_arr[0]["match_start_utf16"].as_u64().unwrap()
+    );
 
     // ListVersions routes through reader cleanly.
-    let versions = futures_executor::block_on(db.request(Request::ListVersions {
-        id: oldest_id,
-    }))
-    .unwrap();
-    assert!(versions.as_array().unwrap().len() >= 1);
+    let versions =
+        futures_executor::block_on(db.request(Request::ListVersions { id: oldest_id })).unwrap();
+    assert!(!versions.as_array().unwrap().is_empty());
 }

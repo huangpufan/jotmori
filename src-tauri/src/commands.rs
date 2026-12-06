@@ -1,14 +1,9 @@
 use super::{
-    capture,
-    err,
-    external_url,
+    capture, err, external_url,
     paths::{backup_source, resolve_confined_path, timestamp_suffix},
-    recall_trace,
-    tray_menu,
-    window_state::{report, request_lifecycle, toggle_pinned, show, window},
-    Desktop,
-    DesktopInfo,
-    Result,
+    recall_trace, tray_menu,
+    window_state::{report, request_lifecycle, show, toggle_pinned, window},
+    Desktop, DesktopInfo, PendingTrayAction, Result,
 };
 use notes_core::{maintenance, Database, Request};
 use std::sync::{atomic::Ordering, Mutex};
@@ -19,21 +14,83 @@ pub(super) fn set_window_theme(window: tauri::WebviewWindow, dark: bool) {
     super::windows_dwm::apply_theme_chrome(&window, dark);
 }
 
+fn validate_desktop_request(request: &Request) -> Result<()> {
+    match request {
+        Request::SaveNote {
+            base_revision: None,
+            ..
+        } => Err("修订冲突：缺少基线修订，请保留本地草稿后重试".into()),
+        Request::PurgeNote {
+            expected_deleted_at: None,
+            ..
+        }
+        | Request::EmptyTrash {
+            expected_tokens: None,
+            ..
+        } => Err("回收站内容已更改，请重新确认".into()),
+        Request::EmptyTrash {
+            expected_ids,
+            expected_tokens: Some(tokens),
+        } => maintenance::validate_trash_tokens(expected_ids, tokens),
+        _ => Ok(()),
+    }
+}
+
 #[tauri::command]
 pub(super) async fn data(
     app: AppHandle,
     state: State<'_, Desktop>,
     request: Request,
 ) -> Result<serde_json::Value> {
-    let bootstrap = matches!(request, Request::Bootstrap { .. });
-    let response = if matches!(request, Request::SaveNote { .. }) {
+    validate_desktop_request(&request)?;
+    let bootstrap = match &request {
+        Request::Bootstrap { include_notes } => Some(*include_notes),
+        _ => None,
+    };
+    let mut response = if matches!(request, Request::SaveNote { .. }) {
         let trace = app.state::<Mutex<recall_trace::RecallTrace>>();
         recall_trace::trace_save(&trace, state.db.request(request)).await?
     } else {
         state.db.request(request).await?
     };
-    if bootstrap {
-        if !state.boot_ready.swap(true, Ordering::SeqCst) {
+    if let Some(include_notes) = bootstrap {
+        // The listeners exist now, but editor navigation ignores events until boot returns.
+        // Apply an early action once on the writer and deliver its active note in Bootstrap.
+        let first_boot = loop {
+            let action = {
+                let mut slot = state.pending_tray_action.lock().map_err(err)?;
+                match slot.take() {
+                    Some(action) => action,
+                    None => break !state.boot_ready.swap(true, Ordering::SeqCst),
+                }
+            };
+            let applied = state
+                .db
+                .call(move |store| {
+                    match action {
+                        PendingTrayAction::NewNote => {
+                            store.create()?;
+                        }
+                        PendingTrayAction::OpenNote(id) => {
+                            store.dispatch(Request::SetActive { id })?;
+                        }
+                    }
+                    store.dispatch(Request::Bootstrap { include_notes })
+                })
+                .await;
+            match applied {
+                Ok(updated) => {
+                    if let Some(id) = updated["active"]["id"].as_str() {
+                        let _ = app.emit("tray-open-note", id);
+                    }
+                    response = updated;
+                }
+                Err(e) => {
+                    let _ = app.emit("desktop-error", e);
+                }
+            }
+        };
+        if first_boot {
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
                 loop {
@@ -100,10 +157,20 @@ pub(super) async fn capture_clipboard(
     app: AppHandle,
     state: State<'_, Desktop>,
 ) -> Result<serde_json::Value> {
-    let clipped = tauri::async_runtime::spawn_blocking(capture::read_clipboard_text)
-        .await
-        .map_err(err)?
-        .map_err(|e| format!("无法读取剪贴板：{e}"))?;
+    append_clipboard(app, state, capture::clipboard_sequence()).await
+}
+
+async fn append_clipboard(
+    app: AppHandle,
+    state: State<'_, Desktop>,
+    sequence: Option<u32>,
+) -> Result<serde_json::Value> {
+    let clipped = tauri::async_runtime::spawn_blocking(move || {
+        capture::read_clipboard_text_for_sequence(sequence)
+    })
+    .await
+    .map_err(err)?
+    .map_err(|e| format!("无法读取剪贴板：{e}"))?;
     let val = state
         .db
         .request(Request::AppendScratchpad { text: clipped })
@@ -171,10 +238,18 @@ pub(super) async fn hot_backup(
             &format!("jotmori-backup-{}.db", timestamp_suffix()),
             false,
         )?;
-        let data = src.parent().ok_or("缺少数据目录")?.canonicalize().map_err(err)?;
+        let data = src
+            .parent()
+            .ok_or("缺少数据目录")?
+            .canonicalize()
+            .map_err(err)?;
         // The resolver already anchored the first component (backups) in data.
         let relative = dest.strip_prefix(data).map_err(err)?;
-        if relative.components().nth(1).is_some_and(|c| c.as_os_str().eq_ignore_ascii_case("auto")) {
+        if relative
+            .components()
+            .nth(1)
+            .is_some_and(|c| c.as_os_str().eq_ignore_ascii_case("auto"))
+        {
             return Err("auto 目录保留给自动备份".into());
         }
         maintenance::hot_backup_with_policy(
@@ -271,6 +346,7 @@ pub(super) async fn export_all_zip(
 }
 
 pub(super) fn trigger_capture_clipboard(app: &AppHandle) {
+    let sequence = capture::clipboard_sequence();
     let prev_fg = capture::capture_foreground_window();
     let was_focused = window(app)
         .ok()
@@ -278,7 +354,7 @@ pub(super) fn trigger_capture_clipboard(app: &AppHandle) {
         .unwrap_or(false);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        match capture_clipboard(app.clone(), app.state::<Desktop>()).await {
+        match append_clipboard(app.clone(), app.state::<Desktop>(), sequence).await {
             Ok(_) => {
                 if !was_focused {
                     #[cfg(windows)]
@@ -310,11 +386,30 @@ pub(super) async fn recent_tray_notes(db: &Database) -> Result<Vec<tray_menu::Tr
         .collect())
 }
 
+fn tray_note_action(app: &AppHandle, action: PendingTrayAction) -> Result<()> {
+    let state = app.state::<Desktop>();
+    {
+        let mut slot = state.pending_tray_action.lock().map_err(err)?;
+        if !state.boot_ready.load(Ordering::SeqCst) {
+            *slot = Some(action);
+            drop(slot);
+            return show(app);
+        }
+    }
+    show(app)?;
+    match action {
+        PendingTrayAction::NewNote => app.emit("tray-new-note", ()),
+        PendingTrayAction::OpenNote(id) => app.emit("tray-open-note", id),
+    }
+    .map_err(err)
+}
+
 pub(super) fn on_tray_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     let id = event.id.as_ref();
     if let Some(note_id) = tray_menu::recent_note_id(id) {
-        let _ = show(app);
-        let _ = app.emit("tray-open-note", note_id.to_string());
+        if let Err(e) = tray_note_action(app, PendingTrayAction::OpenNote(note_id.to_owned())) {
+            report(app, e);
+        }
         return;
     }
     match id {
@@ -324,10 +419,9 @@ pub(super) fn on_tray_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent)
             }
         }
         tray_menu::MENU_NEW_NOTE => {
-            if let Err(e) = show(app) {
+            if let Err(e) = tray_note_action(app, PendingTrayAction::NewNote) {
                 report(app, e);
             }
-            let _ = app.emit("tray-new-note", ());
         }
         tray_menu::MENU_CAPTURE_CLIPBOARD => trigger_capture_clipboard(app),
         tray_menu::MENU_QUIT => request_lifecycle(app, "quit"),
@@ -349,6 +443,35 @@ mod tests {
     use super::*;
 
     use std::time::Instant;
+
+    #[test]
+    fn desktop_requests_require_save_and_trash_ancestry() {
+        use serde_json::json;
+        let check = |v| validate_desktop_request(&serde_json::from_value(v).unwrap());
+        let mut save = json!({"type":"save_note","id":"a","content":"","revision":1,
+            "selection_start":0,"selection_end":0});
+        assert_eq!(
+            check(save.clone()).unwrap_err(),
+            "修订冲突：缺少基线修订，请保留本地草稿后重试"
+        );
+        save["base_revision"] = json!(0);
+        check(save).unwrap();
+        let token = json!({"id":"a","deleted_at":2});
+        for request in [
+            json!({"type":"purge_note","id":"a"}),
+            json!({"type":"empty_trash","expected_ids":[]}),
+            json!({"type":"empty_trash","expected_ids":[],"expected_tokens":[token]}),
+            json!({"type":"empty_trash","expected_ids":["b"],"expected_tokens":[token]}),
+            json!({"type":"empty_trash","expected_ids":["a","a"],"expected_tokens":[token,token]}),
+        ] {
+            assert_eq!(check(request).unwrap_err(), "回收站内容已更改，请重新确认");
+        }
+        check(json!({"type":"purge_note","id":"a","expected_deleted_at":2})).unwrap();
+        check(json!({"type":"empty_trash","expected_ids":["a"],"expected_tokens":[token]}))
+            .unwrap();
+        check(json!({"type":"empty_trash","expected_ids":[],"expected_tokens":[]})).unwrap();
+        check(json!({"type":"bootstrap"})).unwrap();
+    }
 
     #[test]
     fn clipboard_restore_respects_the_current_foreground_owner() {

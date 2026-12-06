@@ -1,7 +1,7 @@
 //! Read-only search. All offsets sent to the editor are UTF-16 offsets in raw source.
 use rusqlite::{params_from_iter, Connection, Row};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -342,8 +342,12 @@ impl DisplayText {
 }
 
 pub fn display_title_and_preview(content: &str) -> (String, String) {
+    display_projection(content, 100)
+}
+
+fn display_projection(content: &str, preview_limit: usize) -> (String, String) {
     let mut title = DisplayText::new(80);
-    let mut preview = DisplayText::new(100);
+    let mut preview = DisplayText::new(preview_limit);
     let mut fence = None;
     for line in content.lines() {
         if fence_boundary(line, &mut fence) {
@@ -360,7 +364,7 @@ pub fn display_title_and_preview(content: &str) -> (String, String) {
         } else {
             target.inline(strip_prefixes(line), 0);
         }
-        if preview.remaining == 0 {
+        if !title.text.is_empty() && preview.remaining == 0 {
             break;
         }
     }
@@ -495,7 +499,10 @@ impl Matcher {
             };
             let lower = scan(text, first);
             let at = if first.is_ascii_alphabetic() {
-                let upper = scan(&text[..lower.unwrap_or(text.len())], first.to_ascii_uppercase());
+                let upper = scan(
+                    &text[..lower.unwrap_or(text.len())],
+                    first.to_ascii_uppercase(),
+                );
                 lower.into_iter().chain(upper).min()
             } else {
                 lower
@@ -752,6 +759,25 @@ pub fn find_open_task(text: &str) -> Option<Range<usize>> {
     None
 }
 
+fn search_hit(row: &Row<'_>, range: Range<usize>) -> rusqlite::Result<SearchHit> {
+    let text = body(row, 1)?;
+    let clip = excerpt(text, range);
+    let (display_title, display_preview) = display_title_and_preview(text);
+    Ok(SearchHit {
+        id: row.get(0)?,
+        revision: row.get(2)?,
+        starred: row.get(3)?,
+        tags: extract_tags(text),
+        display_title,
+        display_preview,
+        match_start_utf16: clip.start,
+        match_end_utf16: clip.end,
+        snippet: clip.snippet,
+        snippet_match_start: clip.relative_start,
+        snippet_match_end: clip.relative_end,
+    })
+}
+
 pub fn search_notes(conn: &Connection, params: &SearchParams) -> Result<Vec<SearchHit>, String> {
     let read = || -> rusqlite::Result<_> {
         let mut hits = Vec::new();
@@ -759,6 +785,11 @@ pub fn search_notes(conn: &Connection, params: &SearchParams) -> Result<Vec<Sear
         if limit == 0 {
             return Ok(hits);
         }
+        // Keep winner lookups on the scan's WAL snapshot, including callers already in a transaction.
+        let _snapshot = (params.sort_by_title && conn.is_autocommit())
+            .then(|| conn.unchecked_transaction())
+            .transpose()?;
+        let mut ranked = BinaryHeap::new();
         let mut matcher = Matcher::new(&params.query);
         let (filter, arg, _) = matcher.sql_filter();
         let scope = if params.deleted {
@@ -838,34 +869,36 @@ pub fn search_notes(conn: &Connection, params: &SearchParams) -> Result<Vec<Sear
             } else {
                 query_range
             };
-            let clip = excerpt(text, range);
-            let (display_title, display_preview) = display_title_and_preview(text);
-            hits.push(SearchHit {
-                id: row.get(0)?,
-                revision: row.get(2)?,
-                starred: row.get(3)?,
-                tags: extract_tags(text),
-                display_title,
-                display_preview,
-                match_start_utf16: clip.start,
-                match_end_utf16: clip.end,
-                snippet: clip.snippet,
-                snippet_match_start: clip.relative_start,
-                snippet_match_end: clip.relative_end,
-            });
-            if !params.sort_by_title && hits.len() == limit {
-                break;
+            if params.sort_by_title {
+                let title = display_projection(text, 0).0;
+                let folded: String = title.chars().flat_map(lowercase).collect();
+                let candidate = (
+                    folded,
+                    title,
+                    row.get::<_, String>(0)?,
+                    range.start,
+                    range.end,
+                );
+                if ranked.len() < limit {
+                    ranked.push(candidate);
+                } else if let Some(mut worst) = ranked.peek_mut() {
+                    if candidate < *worst {
+                        *worst = candidate;
+                    }
+                }
+            } else {
+                hits.push(search_hit(row, range)?);
+                if hits.len() == limit {
+                    break;
+                }
             }
         }
-        if params.sort_by_title {
-            hits.sort_by(|a, b| {
-                let ka: String = a.display_title.chars().flat_map(lowercase).collect();
-                let kb: String = b.display_title.chars().flat_map(lowercase).collect();
-                ka.cmp(&kb)
-                    .then_with(|| a.display_title.cmp(&b.display_title))
-                    .then_with(|| a.id.cmp(&b.id))
-            });
-            hits.truncate(limit);
+        if !ranked.is_empty() {
+            let mut detail = conn
+                .prepare_cached("SELECT id, content, revision, starred FROM notes WHERE id=?1")?;
+            for (_, _, id, start, end) in ranked.into_sorted_vec() {
+                hits.push(detail.query_row([id], |row| search_hit(row, start..end))?);
+            }
         }
         Ok(hits)
     };
@@ -938,11 +971,13 @@ pub fn search_history(
             result.cancelled = true;
             return Ok(result);
         }
-        let sql = format!("SELECT id,content,updated_at,deleted_at FROM notes WHERE EXISTS
-            (SELECT 1 FROM versions WHERE note_id=notes.id{filter})");
+        let sql = format!(
+            "SELECT id,content,updated_at,deleted_at FROM notes WHERE EXISTS
+            (SELECT 1 FROM versions WHERE note_id=notes.id{filter})"
+        );
         let mut notes = conn.prepare(&sql)?;
         let mut versions = conn.prepare(
-            "SELECT id,content,created_at,reason FROM versions WHERE note_id=?1 ORDER BY id ASC",
+            "SELECT id,content,created_at,reason FROM versions WHERE note_id=?1 ORDER BY id DESC",
         )?;
         let mut snapshot =
             conn.prepare("SELECT content,created_at,reason FROM versions WHERE id=?1")?;
@@ -964,10 +999,9 @@ pub fn search_history(
                 result.scanned_versions += 1;
                 if let Some(range) = matcher.find(body(version, 1)?) {
                     last = Some((version.get::<_, i64>(0)?, range));
-                    missing = None;
-                } else if last.is_some() && missing.is_none() {
-                    missing = Some((Some(version.get(0)?), version.get(2)?, version.get(3)?));
+                    break;
                 }
+                missing = Some((Some(version.get(0)?), version.get(2)?, version.get(3)?));
             }
             let Some((version_id, range)) = last else {
                 continue;
@@ -1025,13 +1059,15 @@ pub fn search_history(
         Ok(result)
     };
     match read() {
-        Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted)
-            && cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) => {
-                Ok(HistorySearchResult {
-                    cancelled: true,
-                    ..Default::default()
-                })
-            }
+        Err(e)
+            if e.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted)
+                && cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) =>
+        {
+            Ok(HistorySearchResult {
+                cancelled: true,
+                ..Default::default()
+            })
+        }
         other => other.map_err(|e| e.to_string()),
     }
 }

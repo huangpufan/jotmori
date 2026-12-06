@@ -1,8 +1,6 @@
 use super::{
     atomic_fs::{protect_source, Temp},
-    err,
-    ExistingFile,
-    Result,
+    err, ExistingFile, Result,
 };
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
@@ -58,7 +56,9 @@ pub fn export_note_markdown_with_policy(
     existing: ExistingFile,
 ) -> Result<ExportReport> {
     let content: String = conn
-        .query_row("SELECT content FROM notes WHERE id=?1", [note_id], |r| r.get(0))
+        .query_row("SELECT content FROM notes WHERE id=?1", [note_id], |r| {
+            r.get(0)
+        })
         .optional()
         .map_err(err)?
         .ok_or("便签不存在")?;
@@ -160,6 +160,24 @@ impl StoredZip<'_> {
         self.out.write_all(&end).map_err(err)
     }
 }
+pub fn is_windows_reserved_device_stem(name: &str) -> bool {
+    let device = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_uppercase();
+    ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&device.as_str())
+        || ["COM", "LPT"].iter().any(|p| {
+            device.strip_prefix(p).is_some_and(|n| {
+                [
+                    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³",
+                ]
+                .contains(&n)
+            })
+        })
+}
+
 fn archive_name(title: &str, id: &str, trashed: bool, used: &mut HashSet<String>) -> String {
     let mut safe = String::new();
     for c in title.trim().chars() {
@@ -178,19 +196,7 @@ fn archive_name(title: &str, id: &str, trashed: bool, used: &mut HashSet<String>
     } else {
         safe.to_owned()
     };
-    let device = safe
-        .split('.')
-        .next()
-        .unwrap_or("")
-        .trim_end()
-        .to_ascii_uppercase();
-    if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&device.as_str())
-        || ["COM", "LPT"].iter().any(|p| {
-            device.strip_prefix(p).is_some_and(|n| {
-                ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³"].contains(&n)
-            })
-        })
-    {
+    if is_windows_reserved_device_stem(safe) {
         base.insert(0, '_');
     }
     let short: String = id

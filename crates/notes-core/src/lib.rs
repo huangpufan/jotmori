@@ -137,9 +137,9 @@ impl Database {
         // These best-effort hints run on the owning threads after their current jobs.
         let _ = self.sender.send(Box::new(|store| {
             if let Ok(store) = store {
-                let _ = store.conn().execute_batch(
-                    "PRAGMA wal_checkpoint(PASSIVE); PRAGMA shrink_memory;",
-                );
+                let _ = store
+                    .conn()
+                    .execute_batch("PRAGMA wal_checkpoint(PASSIVE); PRAGMA shrink_memory;");
             }
         }));
         let _ = self.reader.send(Box::new(|conn| {
@@ -194,10 +194,8 @@ impl Database {
                 .await
             }
             Request::ListVersions { id } => {
-                self.read_call(move |conn| {
-                    Ok(serde_json::json!(store::list_versions(conn, &id)?))
-                })
-                .await
+                self.read_call(move |conn| Ok(serde_json::json!(store::list_versions(conn, &id)?)))
+                    .await
             }
             Request::GetVersion { id, version_id } => {
                 self.read_call(move |conn| {

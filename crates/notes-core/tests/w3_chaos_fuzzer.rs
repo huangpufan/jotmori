@@ -4,8 +4,7 @@ use futures_executor::block_on;
 use notes_core::{
     geometry::{fit, WorkArea},
     maintenance::{
-        export_all_zip, hot_backup, restore_backup_to_dir,
-        ImportConflictPolicy, ImportInput,
+        export_all_zip, hot_backup, restore_backup_to_dir, ImportConflictPolicy, ImportInput,
     },
     Database, Geometry, Request, Store,
 };
@@ -13,7 +12,10 @@ use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
-    fs, future::Future, path::Path, task::{Context, Poll, Waker},
+    fs,
+    future::Future,
+    path::Path,
+    task::{Context, Poll, Waker},
     time::Instant,
 };
 use tempfile::tempdir;
@@ -79,14 +81,23 @@ struct Oracle {
 
 impl Oracle {
     fn ids(&self, predicate: impl Fn(&OracleNote) -> bool) -> Vec<String> {
-        self.order.iter().filter(|id| self.notes.get(*id).is_some_and(&predicate)).cloned().collect()
+        self.order
+            .iter()
+            .filter(|id| self.notes.get(*id).is_some_and(&predicate))
+            .cloned()
+            .collect()
     }
 
     fn insert(&mut self, id: String, content: String, reason: &str) {
         assert!(!self.order.contains(&id), "reused note identity");
         self.order.push(id.clone());
-        self.notes.insert(id.clone(),
-            OracleNote { content, ..Default::default() });
+        self.notes.insert(
+            id.clone(),
+            OracleNote {
+                content,
+                ..Default::default()
+            },
+        );
         self.snapshot(&id, reason, false);
     }
 
@@ -96,9 +107,11 @@ impl Oracle {
             return false;
         }
         self.next_version += 1;
-        note.versions.push((self.next_version, note.content.clone(),
-            reason.into()));
-        if note.versions.len() > 200 { note.versions.remove(0); }
+        note.versions
+            .push((self.next_version, note.content.clone(), reason.into()));
+        if note.versions.len() > 200 {
+            note.versions.remove(0);
+        }
         true
     }
 
@@ -107,19 +120,25 @@ impl Oracle {
         let starred = step & 2 != 0;
         let tag = (step & 4 != 0).then_some("alpha");
         let query = if step & 8 != 0 { "needle" } else { "" };
-        let hits = run(db, Request::SearchNotes {
-            query: query.into(),
-            deleted,
-            tag: tag.map(str::to_owned),
-            starred_only: starred,
-            limit: None,
-            backlink_target: None,
-            open_tasks_only: false,
-            sort_by_title: false,
+        let hits = run(
+            db,
+            Request::SearchNotes {
+                query: query.into(),
+                deleted,
+                tag: tag.map(str::to_owned),
+                starred_only: starred,
+                limit: None,
+                backlink_target: None,
+                open_tasks_only: false,
+                sort_by_title: false,
+            },
+        );
+        let mut expected = self.ids(|n| {
+            n.deleted == deleted
+                && (!starred || n.starred)
+                && (tag.is_none() || n.content.split_whitespace().any(|s| s == "#alpha"))
+                && n.content.contains(query)
         });
-        let mut expected = self.ids(|n| n.deleted == deleted && (!starred || n.starred) &&
-                (tag.is_none() || n.content.split_whitespace().any(|s| s == "#alpha")) &&
-                n.content.contains(query));
         let mut actual: Vec<_> = array(&hits).iter().map(|h| string(&h["id"])).collect();
         actual.sort();
         expected.sort();
@@ -132,7 +151,10 @@ impl Oracle {
             limit: Some(self.notes.len() + 1),
         };
         let mut pending = Box::pin(db.request(request()));
-        let raced = match pending.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+        let raced = match pending
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
             Poll::Ready(result) => result.unwrap(),
             Poll::Pending => {
                 // The request is enqueued on the independent history worker.
@@ -150,17 +172,34 @@ impl Oracle {
 
     fn check_history(&self, result: &Value) {
         assert_eq!(result["cancelled"], false);
-        assert_eq!(result["scanned_versions"],
-            self.notes.values().map(|n| n.versions.len()).sum::<usize>());
-        let expected: BTreeMap<_, _> = self.notes.iter().filter_map(|(id, n)| {
-            let last = n.versions.iter().rev().find(|v| v.1.contains("needle"))?;
-            Some((id.clone(),
-                (last.0, !n.deleted && n.content.contains("needle"))))
-        }).collect();
+        assert_eq!(
+            result["scanned_versions"],
+            self.notes.values().map(|n| n.versions.len()).sum::<usize>()
+        );
+        let expected: BTreeMap<_, _> = self
+            .notes
+            .iter()
+            .filter_map(|(id, n)| {
+                let last = n.versions.iter().rev().find(|v| v.1.contains("needle"))?;
+                Some((
+                    id.clone(),
+                    (last.0, !n.deleted && n.content.contains("needle")),
+                ))
+            })
+            .collect();
         let hits = array(&result["hits"]);
-        let actual: BTreeMap<_, _> = hits.iter().map(|h| (string(&h["note_id"]),
-            (h["version_id"].as_i64().unwrap(),
-                h["still_in_current"].as_bool().unwrap()))).collect();
+        let actual: BTreeMap<_, _> = hits
+            .iter()
+            .map(|h| {
+                (
+                    string(&h["note_id"]),
+                    (
+                        h["version_id"].as_i64().unwrap(),
+                        h["still_in_current"].as_bool().unwrap(),
+                    ),
+                )
+            })
+            .collect();
         assert_eq!(hits.len(), expected.len());
         assert_eq!(actual, expected);
     }
@@ -168,8 +207,14 @@ impl Oracle {
     fn verify(&self, db: &Database, conn: &Connection, step: usize) {
         // Bootstrap can repair active_id. Read persisted settings before any such repair.
         let settings = block_on(db.call(|s| s.settings())).unwrap();
-        assert_eq!((settings.active_id, settings.scratchpad_id, settings.theme),
-            (self.active.clone(), self.scratchpad.clone(), self.theme.clone()));
+        assert_eq!(
+            (settings.active_id, settings.scratchpad_id, settings.theme),
+            (
+                self.active.clone(),
+                self.scratchpad.clone(),
+                self.theme.clone()
+            )
+        );
         assert!(!self.notes[&self.active].deleted);
         let mut stmt = conn.prepare_cached("SELECT id, content, revision, selection_start, selection_end, starred, deleted_at IS NOT NULL FROM notes").unwrap();
         let mut rows = stmt.query([]).unwrap();
@@ -180,20 +225,29 @@ impl Oracle {
             let body: String = row.get(1).unwrap();
             let start: i64 = row.get(3).unwrap();
             let end: i64 = row.get(4).unwrap();
-            assert!(0 <= start && start <= end && end <=
-                    body.encode_utf16().count() as i64);
-            assert_eq!((&body, row.get::<_, i64>(2).unwrap(), (start, end),
-                row.get::<_, bool>(5).unwrap(), row.get::<_, bool>(6).unwrap()),
+            assert!(0 <= start && start <= end && end <= body.encode_utf16().count() as i64);
+            assert_eq!(
+                (
+                    &body,
+                    row.get::<_, i64>(2).unwrap(),
+                    (start, end),
+                    row.get::<_, bool>(5).unwrap(),
+                    row.get::<_, bool>(6).unwrap()
+                ),
                 (&n.content, n.revision, n.selection, n.starred, n.deleted),
-                "note {id}");
+                "note {id}"
+            );
             count += 1;
         }
         assert_eq!(count, self.notes.len());
-        let mut stmt = conn.prepare_cached("SELECT id, note_id, content, reason FROM versions ORDER BY id").unwrap();
+        let mut stmt = conn
+            .prepare_cached("SELECT id, note_id, content, reason FROM versions ORDER BY id")
+            .unwrap();
         let actual: Vec<(i64, String, String, String)> = stmt
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
             .unwrap()
-            .collect::<Result<_, _>>().unwrap();
+            .collect::<Result<_, _>>()
+            .unwrap();
         let mut expected = Vec::new();
         for (id, note) in &self.notes {
             for (version, content, reason) in &note.versions {
@@ -239,17 +293,30 @@ use ImportConflictPolicy::{CreateNew, OverwriteByTitle, SkipDuplicate};
 fn import_pair(db: &Database, m: &mut Oracle, policy: ImportConflictPolicy, step: usize) {
     let first = format!("import {step}\nneedle #alpha");
     let second = format!("import {step}\nchanged");
-    let files = [&first, &second].map(|content| ImportInput {
-        filename: "note.md".into(),
-        content: content.clone(),
-    }).into();
+    let files = [&first, &second]
+        .map(|content| ImportInput {
+            filename: "note.md".into(),
+            content: content.clone(),
+        })
+        .into();
     let report = run(db, Request::ImportFiles { files, policy });
     let ids = array(&report["imported_ids"]);
-    assert_eq!(report["skipped"],
-        usize::from(matches!(policy, SkipDuplicate)));
-    assert_eq!(report["overwritten"],
-        usize::from(matches!(policy, OverwriteByTitle)));
-    assert_eq!(ids.len(), if matches!(policy, SkipDuplicate) { 1 } else { 2 });
+    assert_eq!(
+        report["skipped"],
+        usize::from(matches!(policy, SkipDuplicate))
+    );
+    assert_eq!(
+        report["overwritten"],
+        usize::from(matches!(policy, OverwriteByTitle))
+    );
+    assert_eq!(
+        ids.len(),
+        if matches!(policy, SkipDuplicate) {
+            1
+        } else {
+            2
+        }
+    );
     let id = string(&ids[0]);
     m.insert(id.clone(), first, "import");
     match policy {
@@ -267,10 +334,13 @@ fn import_pair(db: &Database, m: &mut Oracle, policy: ImportConflictPolicy, step
 }
 
 fn trash(db: &Database, m: &mut Oracle, id: String) {
-    let next = run(db, Request::TrashNote {
-        id: id.clone(),
-        revision: m.notes[&id].revision,
-    });
+    let next = run(
+        db,
+        Request::TrashNote {
+            id: id.clone(),
+            revision: m.notes[&id].revision,
+        },
+    );
     m.snapshot(&id, "delete", true);
     m.notes.get_mut(&id).unwrap().deleted = true;
     let live = m.ids(|n| !n.deleted);
@@ -345,27 +415,39 @@ fn operate(db: &Database, m: &mut Oracle, rng: &mut Rng, op: Op, step: usize) ->
             let start = rng.pick(65) as i64 - 6;
             let end = rng.pick(80) as i64 - 6;
             let revision = rev - rng.pick(2) as i64;
-            run(db, Request::SaveSelection {
-                id: id.clone(),
-                revision,
-                selection_start: start,
-                selection_end: end,
-            });
+            run(
+                db,
+                Request::SaveSelection {
+                    id: id.clone(),
+                    revision,
+                    selection_start: start,
+                    selection_end: end,
+                },
+            );
             if revision == rev {
                 m.notes.get_mut(&id).unwrap().select(start, end);
             }
         }
         Op::Snapshot => {
-            let result = run(db, Request::Snapshot {
-                id: id.clone(),
-                revision: Some(rev),
-                reason: "hide".into(),
-            });
+            let result = run(
+                db,
+                Request::Snapshot {
+                    id: id.clone(),
+                    revision: Some(rev),
+                    reason: "hide".into(),
+                },
+            );
             assert_eq!(result["inserted"], m.snapshot(&id, "hide", true));
         }
         Op::Star => {
             let starred = !n.starred;
-            run(db, Request::SetStarred { id: id.clone(), starred });
+            run(
+                db,
+                Request::SetStarred {
+                    id: id.clone(),
+                    starred,
+                },
+            );
             m.notes.get_mut(&id).unwrap().starred = starred;
         }
         Op::Trash => {
@@ -385,7 +467,10 @@ fn operate(db: &Database, m: &mut Oracle, rng: &mut Rng, op: Op, step: usize) ->
                 }));
                 if m.notes[&id].deleted {
                     let n = m.notes.remove(&id).unwrap();
-                    assert_eq!(result.unwrap(), json!({"purged_notes":1, "purged_versions":n.versions.len()}));
+                    assert_eq!(
+                        result.unwrap(),
+                        json!({"purged_notes":1, "purged_versions":n.versions.len()})
+                    );
                 } else {
                     assert!(result.is_err());
                 }
@@ -397,7 +482,9 @@ fn operate(db: &Database, m: &mut Oracle, rng: &mut Rng, op: Op, step: usize) ->
         Op::Empty | Op::StaleEmpty => {
             let mut ids = trashed.clone();
             rng.shuffle(&mut ids);
-            if matches!(op, Op::StaleEmpty) { ids.push(id); }
+            if matches!(op, Op::StaleEmpty) {
+                ids.push(id);
+            }
             let result = block_on(db.request(Request::EmptyTrash {
                 expected_ids: ids,
                 expected_tokens: None,
@@ -405,15 +492,24 @@ fn operate(db: &Database, m: &mut Oracle, rng: &mut Rng, op: Op, step: usize) ->
             if matches!(op, Op::StaleEmpty) {
                 assert!(result.is_err());
             } else {
-                let versions: usize = trashed.iter().map(|id| m.notes.remove(id).unwrap().versions.len()).sum();
-                assert_eq!(result.unwrap(), json!({"purged_notes":trashed.len(), "purged_versions":versions}));
+                let versions: usize = trashed
+                    .iter()
+                    .map(|id| m.notes.remove(id).unwrap().versions.len())
+                    .sum();
+                assert_eq!(
+                    result.unwrap(),
+                    json!({"purged_notes":trashed.len(), "purged_versions":versions})
+                );
             }
         }
         Op::Append => {
             let clip = format!("片段 {step}\nneedle #alpha");
-            let reply = run(db, Request::AppendScratchpad {
-                text: format!(" {}  ", clip.replace('\n', "\r\n")),
-            });
+            let reply = run(
+                db,
+                Request::AppendScratchpad {
+                    text: format!(" {}  ", clip.replace('\n', "\r\n")),
+                },
+            );
             let created = m.notes.get(&m.scratchpad).is_none_or(|n| n.deleted);
             assert_eq!(reply["created"], created);
             if created {
@@ -426,7 +522,9 @@ fn operate(db: &Database, m: &mut Oracle, rng: &mut Rng, op: Op, step: usize) ->
                 let len = clip.encode_utf16().count() as i64;
                 n.selection = (len, len);
             } else {
-                while !n.content.ends_with("\n\n") { n.content.push('\n'); }
+                while !n.content.ends_with("\n\n") {
+                    n.content.push('\n');
+                }
             }
             n.content.push_str(&clip);
             n.revision += 1;
@@ -436,11 +534,14 @@ fn operate(db: &Database, m: &mut Oracle, rng: &mut Rng, op: Op, step: usize) ->
         Op::Version | Op::CopyVersion => {
             let (version_id, content, _) = n.versions[rng.pick(n.versions.len())].clone();
             if matches!(op, Op::Version) {
-                run(db, Request::RestoreVersion {
-                    id: id.clone(),
-                    version_id,
-                    expected_revision: rev,
-                });
+                run(
+                    db,
+                    Request::RestoreVersion {
+                        id: id.clone(),
+                        version_id,
+                        expected_revision: rev,
+                    },
+                );
                 m.snapshot(&id, "before_restore", true);
                 let n = m.notes.get_mut(&id).unwrap();
                 n.revision += 1;
@@ -448,16 +549,16 @@ fn operate(db: &Database, m: &mut Oracle, rng: &mut Rng, op: Op, step: usize) ->
                 n.selection = (0, 0);
                 m.snapshot(&id, "restore", true);
             } else {
-                let v = run(db,
-                    Request::RestoreVersionAsNewNote { id, version_id });
+                let v = run(db, Request::RestoreVersionAsNewNote { id, version_id });
                 m.active = string(&v["id"]);
                 m.insert(m.active.clone(), content, "restore_as_new");
             }
         }
         Op::Search => m.search(db, rng.pick(16)),
         Op::Tags => {
-            let count = m.ids(|n| !n.deleted &&
-                    n.content.split_whitespace().any(|s| s == "#alpha")).len();
+            let count = m
+                .ids(|n| !n.deleted && n.content.split_whitespace().any(|s| s == "#alpha"))
+                .len();
             let expected = if count == 0 {
                 json!([])
             } else {
@@ -468,7 +569,12 @@ fn operate(db: &Database, m: &mut Oracle, rng: &mut Rng, op: Op, step: usize) ->
         Op::History => return m.history(db),
         Op::Theme => {
             m.theme = ["system", "light", "dark"][rng.pick(3)].into();
-            run(db, Request::SetTheme { theme: m.theme.clone() });
+            run(
+                db,
+                Request::SetTheme {
+                    theme: m.theme.clone(),
+                },
+            );
         }
     }
     false
@@ -481,21 +587,56 @@ fn differential_wal_state_machine() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("notes.db");
     let mut db = Database::new(path.clone());
-    let first = string(&run(&db, Request::Bootstrap { include_notes: None })["active"]["id"]);
+    let first = string(
+        &run(
+            &db,
+            Request::Bootstrap {
+                include_notes: None,
+            },
+        )["active"]["id"],
+    );
     let mut m = Oracle {
         active: first.clone(),
         theme: "system".into(),
-            ..Default::default()
+        ..Default::default()
     };
     m.insert(first, String::new(), "create");
     let mut rng = Rng(STATE_SEED);
     let mut read = db.open_readonly().unwrap();
-    assert_eq!(read.query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0)).unwrap(), "wal");
-    let mut deck = [Create, Save, Save, Save, Retry, Stale, Conflict, Selection,
-        Snapshot, Star, Trash, Trash, Trash, Restore, Purge, Empty,
-        StaleEmpty, Append, Import(CreateNew), Import(SkipDuplicate),
-        Import(OverwriteByTitle), Version, CopyVersion, Search, Tags,
-        History, Theme];
+    assert_eq!(
+        read.query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "wal"
+    );
+    let mut deck = [
+        Create,
+        Save,
+        Save,
+        Save,
+        Retry,
+        Stale,
+        Conflict,
+        Selection,
+        Snapshot,
+        Star,
+        Trash,
+        Trash,
+        Trash,
+        Restore,
+        Purge,
+        Empty,
+        StaleEmpty,
+        Append,
+        Import(CreateNew),
+        Import(SkipDuplicate),
+        Import(OverwriteByTitle),
+        Version,
+        CopyVersion,
+        Search,
+        Tags,
+        History,
+        Theme,
+    ];
     let mut step = 0;
     let mut cancellations = 0;
     for _ in 0..24 {
@@ -506,19 +647,29 @@ fn differential_wal_state_machine() {
                 cancellations += usize::from(operate(&db, &mut m, &mut rng, op, step));
                 m.verify(&db, &read, step);
             }));
-            assert!(result.is_ok(), "replay seed={STATE_SEED:#x} step={step} op={op:?}");
+            assert!(
+                result.is_ok(),
+                "replay seed={STATE_SEED:#x} step={step} op={op:?}"
+            );
         }
         // The final read-only connection can leave a valid WAL on disk.
         // Prove the old workers released the database with an exclusive lock.
         let witness = Connection::open(&path).unwrap();
-        witness.pragma_update(None, "locking_mode", "EXCLUSIVE").unwrap();
+        witness
+            .pragma_update(None, "locking_mode", "EXCLUSIVE")
+            .unwrap();
         witness.busy_timeout(std::time::Duration::ZERO).unwrap();
         let exclusive = "BEGIN EXCLUSIVE; SELECT count(*) FROM notes; COMMIT";
         let busy = witness.execute_batch(exclusive).unwrap_err();
-        assert_eq!(busy.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy));
+        assert_eq!(
+            busy.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy)
+        );
         drop(read);
         drop(db);
-        witness.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        witness
+            .busy_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
         witness.execute_batch(exclusive).unwrap();
         drop(witness);
         db = Database::new(path.clone());
@@ -526,12 +677,21 @@ fn differential_wal_state_machine() {
         read = db.open_readonly().unwrap();
         m.verify(&db, &read, step);
     }
-    assert!(cancellations > 0, "no history request observed cancellation");
-    eprintln!("{step} state transitions, 24 reopens, {cancellations} cancelled searches in {:?}", started.elapsed());
+    assert!(
+        cancellations > 0,
+        "no history request observed cancellation"
+    );
+    eprintln!(
+        "{step} state transitions, 24 reopens, {cancellations} cancelled searches in {:?}",
+        started.elapsed()
+    );
 }
 
 fn directory_names(path: &Path) -> Vec<String> {
-    let mut names: Vec<_> = fs::read_dir(path).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    let mut names: Vec<_> = fs::read_dir(path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
     names.sort();
     names
 }
@@ -548,14 +708,22 @@ fn corrupted_backups_are_rejected_atomically() {
     let good = dir.path().join("good.db");
     hot_backup(&live_path, &good, 32, None).unwrap();
     let control = restore_backup_to_dir(&good, &dir.path().join("control")).unwrap();
-    assert_eq!(Store::open(&control.db_path).unwrap().get(&id).unwrap(), before);
+    assert_eq!(
+        Store::open(&control.db_path).unwrap().get(&id).unwrap(),
+        before
+    );
     let bytes = fs::read(&good).unwrap();
     let healthy = Connection::open(&good).unwrap();
-    let page_size = healthy.query_row("PRAGMA page_size", [], |r| r.get::<_, u32>(0)).unwrap() as usize;
+    let page_size = healthy
+        .query_row("PRAGMA page_size", [], |r| r.get::<_, u32>(0))
+        .unwrap() as usize;
     let mut roots: Vec<usize> = healthy
-        .prepare("SELECT rootpage FROM sqlite_schema WHERE rootpage > 1 ORDER BY rootpage").unwrap()
-        .query_map([], |r| Ok(r.get::<_, u32>(0)? as usize)).unwrap()
-        .collect::<Result<_, _>>().unwrap();
+        .prepare("SELECT rootpage FROM sqlite_schema WHERE rootpage > 1 ORDER BY rootpage")
+        .unwrap()
+        .query_map([], |r| Ok(r.get::<_, u32>(0)? as usize))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
     roots.push(1);
     drop(healthy);
     let input = dir.path().join("input");
@@ -590,12 +758,25 @@ fn corrupted_backups_are_rejected_atomically() {
         };
         fs::write(&suspect, damaged).unwrap();
         if let Some(sql) = sql {
-            Connection::open(&suspect).unwrap().execute_batch(sql).unwrap();
+            Connection::open(&suspect)
+                .unwrap()
+                .execute_batch(sql)
+                .unwrap();
         }
         let result = restore_backup_to_dir(&suspect, &output);
-        assert!(result.is_err(), "accepted seed={FILE_SEED:#x} case={case}: {result:?}");
-        assert!(directory_names(&output).is_empty(), "restore residue at case {case}");
-        assert_eq!(directory_names(&input), ["candidate.db"], "source residue at case {case}");
+        assert!(
+            result.is_err(),
+            "accepted seed={FILE_SEED:#x} case={case}: {result:?}"
+        );
+        assert!(
+            directory_names(&output).is_empty(),
+            "restore residue at case {case}"
+        );
+        assert_eq!(
+            directory_names(&input),
+            ["candidate.db"],
+            "source residue at case {case}"
+        );
         assert_eq!(live.get(&id).unwrap(), before);
         let report = live.dispatch(Request::IntegrityCheck).unwrap();
         assert_eq!(report["quick_check"], "ok");
@@ -603,7 +784,10 @@ fn corrupted_backups_are_rejected_atomically() {
     }
     drop(live);
     assert_eq!(Store::open(&live_path).unwrap().get(&id).unwrap(), before);
-    eprintln!("36 rejected backup inputs and 1 valid restore in {:?}", started.elapsed());
+    eprintln!(
+        "36 rejected backup inputs and 1 valid restore in {:?}",
+        started.elapsed()
+    );
 }
 
 fn u16_at(data: &[u8], p: usize) -> usize {
@@ -619,7 +803,11 @@ fn crc32(bytes: &[u8]) -> u32 {
     for byte in bytes {
         crc ^= u32::from(*byte);
         for _ in 0..8 {
-            crc = if crc & 1 == 1 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+            crc = if crc & 1 == 1 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
         }
     }
     !crc
@@ -661,11 +849,11 @@ fn stored_entries(bytes: &[u8]) -> BTreeMap<String, &[u8]> {
         let crc = crc32(body);
         assert_eq!(u32_at(bytes, central + 16), crc);
         assert_eq!(u32_at(bytes, local + 14), crc);
-        assert!(entries.insert(std::str::from_utf8(name).unwrap().to_owned(), body).is_none());
+        assert!(entries
+            .insert(std::str::from_utf8(name).unwrap().to_owned(), body)
+            .is_none());
         ranges.push((local, stop));
-        central +=
-        46 + name_len + u16_at(bytes, central + 30) +
-            u16_at(bytes, central + 32);
+        central += 46 + name_len + u16_at(bytes, central + 30) + u16_at(bytes, central + 32);
     }
     ranges.sort_unstable();
     let mut pos = 0;
@@ -685,8 +873,23 @@ fn zip_titles_and_manifest_roundtrip() {
     let dir = tempdir().unwrap();
     let mut store = Store::open(&dir.path().join("notes.db")).unwrap();
     let mut rng = Rng(FILE_SEED);
-    let mut titles = vec!["CON", "COM0", "LPT9", "NUL", "tail...  ", "中文", "👩‍💻", "same", "same", "a/b\\c",
-        "com0.ext", "LPT9.txt"].into_iter().map(str::to_owned).collect::<Vec<_>>();
+    let mut titles = vec![
+        "CON",
+        "COM0",
+        "LPT9",
+        "NUL",
+        "tail...  ",
+        "中文",
+        "👩‍💻",
+        "same",
+        "same",
+        "a/b\\c",
+        "com0.ext",
+        "LPT9.txt",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect::<Vec<_>>();
     titles.extend(["界".repeat(200), "a".repeat(200)]);
     let mut expected = BTreeMap::new();
     let zip = dir.path().join("export.zip");
@@ -699,10 +902,12 @@ fn zip_titles_and_manifest_roundtrip() {
             // Always leave the first note live so trashing cannot generate a replacement.
             let deleted = index > 0 && rng.pick(4) == 0;
             if deleted {
-                store.dispatch(Request::TrashNote {
-                    id: note.id.clone(),
-                    revision: 1,
-                }).unwrap();
+                store
+                    .dispatch(Request::TrashNote {
+                        id: note.id.clone(),
+                        revision: 1,
+                    })
+                    .unwrap();
             }
             expected.insert(note.id, (body, deleted));
         }
@@ -710,9 +915,12 @@ fn zip_titles_and_manifest_roundtrip() {
             export_all_zip(store.conn(), &zip, include_deleted).unwrap();
             let bytes = fs::read(&zip).unwrap();
             let mut entries = stored_entries(&bytes);
-            let manifest: Value = serde_json::from_slice(entries.remove("manifest.json").unwrap()).unwrap();
-            let mut wanted: BTreeMap<_, _> = expected.iter().filter(|(_, (_, deleted))|
-                include_deleted || !deleted).collect();
+            let manifest: Value =
+                serde_json::from_slice(entries.remove("manifest.json").unwrap()).unwrap();
+            let mut wanted: BTreeMap<_, _> = expected
+                .iter()
+                .filter(|(_, (_, deleted))| include_deleted || !deleted)
+                .collect();
             let mut names = std::collections::HashSet::new();
             for note in array(&manifest["notes"]) {
                 let (body, deleted) = wanted.remove(&string(&note["id"])).unwrap();
@@ -720,12 +928,21 @@ fn zip_titles_and_manifest_roundtrip() {
                 assert!(names.insert(name.to_lowercase()));
                 assert_eq!(name.starts_with("trash/"), *deleted);
                 let filename = name.strip_prefix("trash/").unwrap_or(name);
-                assert!(!filename.contains(['/', '\\',
-                    ':', '*', '?', '"', '<', '>', '|']));
+                assert!(!filename.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']));
                 assert!(filename.ends_with(".md"));
-                let title = body.lines().next().unwrap().trim().chars().take(80).collect::<String>();
+                let title = body
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .trim()
+                    .chars()
+                    .take(80)
+                    .collect::<String>();
                 assert_eq!(note["title"], title);
-                if matches!(title.split('.').next().unwrap().to_uppercase().as_str(), "CON"|"COM0"|"LPT9"|"NUL") {
+                if matches!(
+                    title.split('.').next().unwrap().to_uppercase().as_str(),
+                    "CON" | "COM0" | "LPT9" | "NUL"
+                ) {
                     assert!(filename.starts_with('_'), "{filename}");
                 }
                 assert_eq!(note["revision"], 1);
@@ -778,32 +995,41 @@ fn fitted_window_is_finite_and_inside_a_valid_work_area() {
             width: dimension(&mut rng),
             height: dimension(&mut rng),
         };
-        let monitors: Vec<_> = (0..rng.pick(7)).map(|_| {
-            let (width, height) = if rng.pick(10) == 0 {
-                (0, 0)
-            } else {
-                (pixels(&mut rng), pixels(&mut rng))
-            };
-            WorkArea {
-                x: coordinate(&mut rng),
-                y: coordinate(&mut rng),
-                width,
-                height,
-                scale: match rng.pick(12) {
-                    0 => f64::NAN,
-                    1 => f64::INFINITY,
-                    2 => 0.0,
-                    3 => -1.0,
-                    _ => 0.5 + rng.pick(3501) as f64 / 1000.0,
-                },
-            }
-        }).collect();
+        let monitors: Vec<_> = (0..rng.pick(7))
+            .map(|_| {
+                let (width, height) = if rng.pick(10) == 0 {
+                    (0, 0)
+                } else {
+                    (pixels(&mut rng), pixels(&mut rng))
+                };
+                WorkArea {
+                    x: coordinate(&mut rng),
+                    y: coordinate(&mut rng),
+                    width,
+                    height,
+                    scale: match rng.pick(12) {
+                        0 => f64::NAN,
+                        1 => f64::INFINITY,
+                        2 => 0.0,
+                        3 => -1.0,
+                        _ => 0.5 + rng.pick(3501) as f64 / 1000.0,
+                    },
+                }
+            })
+            .collect();
         let g = fit(&window, &monitors);
-        let context = || format!("seed={GEOMETRY_SEED:#x} case={case} input={window:?} screens={monitors:?} output={g:?}");
-        assert!(g.width.is_finite() && g.height.is_finite() && g.width > 0.0 &&
-                g.height > 0.0, "{}", context());
-        let mut valid = monitors.iter().filter(|m| m.width > 0 && m.height > 0 && m.scale.is_finite() &&
-                m.scale > 0.0).peekable();
+        let context = || {
+            format!("seed={GEOMETRY_SEED:#x} case={case} input={window:?} screens={monitors:?} output={g:?}")
+        };
+        assert!(
+            g.width.is_finite() && g.height.is_finite() && g.width > 0.0 && g.height > 0.0,
+            "{}",
+            context()
+        );
+        let mut valid = monitors
+            .iter()
+            .filter(|m| m.width > 0 && m.height > 0 && m.scale.is_finite() && m.scale > 0.0)
+            .peekable();
         if valid.peek().is_some() {
             with_valid += 1;
             // Compare pixel extents relative to the origin, avoiding i32 overflow.
@@ -820,5 +1046,8 @@ fn fitted_window_is_finite_and_inside_a_valid_work_area() {
         }
     }
     assert!((1..5000).contains(&with_valid));
-    eprintln!("5000 geometry cases ({with_valid} with valid screens) in {:?}", started.elapsed());
+    eprintln!(
+        "5000 geometry cases ({with_valid} with valid screens) in {:?}",
+        started.elapsed()
+    );
 }

@@ -2,8 +2,7 @@ use super::{
     commands::trigger_capture_clipboard,
     err,
     window_state::{report, request_lifecycle, show_with_instant, window},
-    Desktop,
-    Result,
+    Desktop, Result,
 };
 use std::{
     sync::{
@@ -56,7 +55,9 @@ async fn replace_registration(
     }
     if let Some(old) = old {
         if let Err(e) = app.global_shortcut().unregister(old) {
-            let undo = next.map(|s| app.global_shortcut().unregister(s)).transpose();
+            let undo = next
+                .map(|s| app.global_shortcut().unregister(s))
+                .transpose();
             state
                 .db
                 .call(move |s| s.set_setting(setting, &previous))
@@ -177,9 +178,8 @@ pub(super) fn handle_shortcut(app: &AppHandle, shortcut: &Shortcut, event: Short
         trigger_capture_clipboard(app);
         return;
     }
-    match window(app).and_then(|w| {
-        Ok(w.is_visible().map_err(err)? && w.is_focused().map_err(err)?)
-    }) {
+    match window(app).and_then(|w| Ok(w.is_visible().map_err(err)? && w.is_focused().map_err(err)?))
+    {
         Ok(true) => request_lifecycle(app, "hide"),
         Ok(false) => {
             if let Err(e) = show_with_instant(app, received) {

@@ -1,9 +1,9 @@
 //! Verified daily snapshots. Only tagged databases in the reserved auto directory are rotated.
+use super::equal_rows;
 use super::{
     atomic_fs::no_sidecars, backup::verified_backup, err, BackupReport, ExistingFile, Result,
 };
 use crate::Store;
-use rusqlite::Connection;
 use serde::Serialize;
 use std::{
     collections::HashSet,
@@ -73,7 +73,8 @@ fn auto_day(path: &Path) -> Result<Option<u64>> {
     let mut header = [0; 72];
     match File::open(path).and_then(|mut file| file.read_exact(&mut header)) {
         Ok(()) => {
-            let tagged = &header[..16] == b"SQLite format 3\0" && header[68..] == AUTO_ID.to_be_bytes();
+            let tagged =
+                &header[..16] == b"SQLite format 3\0" && header[68..] == AUTO_ID.to_be_bytes();
             Ok(tagged.then_some(day))
         }
         Err(e) if matches!(e.kind(), ErrorKind::UnexpectedEof | ErrorKind::NotFound) => Ok(None),
@@ -95,7 +96,8 @@ fn push_entry(
         name: name.to_owned(),
         relative_path: path.strip_prefix(root).map_err(err)?.into(),
         bytes: m.len(),
-        modified_at: m.modified()
+        modified_at: m
+            .modified()
             .map_err(err)?
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -111,7 +113,11 @@ fn backup_file(path: &Path) -> Result<bool> {
     };
     // A manual backup may have a custom extension. Ignore SQLite sidecars and
     // the unpublished files used by the atomic publisher.
-    if name.starts_with(".jotmori-") || ["-wal", "-shm", "-journal"].iter().any(|s| name.ends_with(s)) {
+    if name.starts_with(".jotmori-")
+        || ["-wal", "-shm", "-journal"]
+            .iter()
+            .any(|s| name.ends_with(s))
+    {
         return Ok(false);
     }
     let mut magic = [0; 16];
@@ -136,7 +142,9 @@ pub fn list_backups(data_dir: &Path) -> Result<Vec<BackupEntry>> {
             continue;
         }
         let automatic = dir.parent() == Some(&backups)
-            && dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("auto"));
+            && dir
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("auto"));
         for entry in fs::read_dir(&dir).map_err(err)? {
             let path = entry.map_err(err)?.path();
             let Some(m) = metadata(&path)?.filter(|m| !redirected(m)) else {
@@ -155,7 +163,9 @@ pub fn list_backups(data_dir: &Path) -> Result<Vec<BackupEntry>> {
         }
     }
     entries.sort_by(|a, b| {
-        b.modified_at.cmp(&a.modified_at).then(a.relative_path.cmp(&b.relative_path))
+        b.modified_at
+            .cmp(&a.modified_at)
+            .then(a.relative_path.cmp(&b.relative_path))
     });
     Ok(entries)
 }
@@ -178,32 +188,27 @@ fn same_state(live: &Path, prior: &Path) -> Result<bool> {
     Ok(true)
 }
 
-fn equal_rows(a: &Connection, b: &Connection, sql: &str) -> rusqlite::Result<bool> {
-    let mut left = a.prepare(sql)?;
-    let mut right = b.prepare(sql)?;
-    let columns = left.column_count();
-    let mut left = left.query([])?;
-    let mut right = right.query([])?;
-    loop {
-        match (left.next()?, right.next()?) {
-            (None, None) => return Ok(true),
-            (Some(a), Some(b)) => {
-                for i in 0..columns {
-                    if a.get_ref(i)? != b.get_ref(i)? {
-                        return Ok(false);
-                    }
-                }
-            }
-            _ => return Ok(false),
-        }
-    }
-}
-
 pub fn run_rolling_backup(
     db_path: &Path,
     backups_root: &Path,
     keep_daily: usize,
     keep_weekly: usize,
+) -> Result<Option<BackupReport>> {
+    let today = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(err)?
+        .as_secs()
+        / 86400;
+    run_rolling_backup_at(db_path, backups_root, keep_daily, keep_weekly, today)
+}
+
+#[doc(hidden)]
+pub fn run_rolling_backup_at(
+    db_path: &Path,
+    backups_root: &Path,
+    keep_daily: usize,
+    keep_weekly: usize,
+    today: u64,
 ) -> Result<Option<BackupReport>> {
     // The desktop is single-instance. Timer and explicit requests can still race.
     static ROTATION: Mutex<()> = Mutex::new(());
@@ -235,9 +240,8 @@ pub fn run_rolling_backup(
     }
     days.sort_unstable_by(|a, b| b.cmp(a));
     let path_for = |day| auto.join(format!("daily-{day}.db"));
-    let today = SystemTime::now().duration_since(UNIX_EPOCH).map_err(err)?.as_secs() / 86400;
-    // Keep chronological ordering if the system clock moved back.
-    let day = today.max(days.first().copied().unwrap_or(today));
+    // Future slots are left intact until their own date returns.
+    days.retain(|day| *day <= today);
     let mut unchanged = false;
     if let Some(previous) = days.first() {
         let prior = path_for(*previous);
@@ -248,17 +252,17 @@ pub fn run_rolling_backup(
     let report = if unchanged {
         None
     } else {
-        let dest = path_for(day);
+        let dest = path_for(today);
         let policy = match metadata(&dest)? {
             None => ExistingFile::Refuse,
-            Some(m) if m.is_file() && !redirected(&m) && auto_day(&dest)? == Some(day) => {
+            Some(m) if m.is_file() && !redirected(&m) && auto_day(&dest)? == Some(today) => {
                 ExistingFile::Replace
             }
             _ => return Err(format!("自动备份位置已有其他文件：{}", dest.display())),
         };
         let report = verified_backup(db_path, &dest, 128, None, policy, Some(AUTO_ID))?;
-        if days.first() != Some(&day) {
-            days.insert(0, day);
+        if days.first() != Some(&today) {
+            days.insert(0, today);
         }
         Some(report)
     };
@@ -268,9 +272,33 @@ pub fn run_rolling_backup(
     let cutoff = latest.saturating_sub(keep_daily as u64 - 1);
     let last_older_week = cutoff.saturating_sub(1).saturating_add(3) / 7;
     let mut weeks = HashSet::new();
-    for d in days.into_iter().filter(|d| *d < cutoff) {
+    const MIN_PRESERVED_BACKUPS: usize = 3;
+    let mut unchecked_prior = Vec::new();
+    let mut verified_prior = 0;
+    for d in days.into_iter().skip(1) {
+        if d >= cutoff {
+            unchecked_prior.push(d);
+            continue;
+        }
         let week = d.saturating_add(3) / 7;
         if last_older_week - week < keep_weekly as u64 && weeks.insert(week) {
+            unchecked_prior.push(d);
+            continue;
+        }
+        // Only pay for integrity checks when a deletion is actually possible.
+        while verified_prior < MIN_PRESERVED_BACKUPS {
+            let Some(prior) = unchecked_prior.pop() else {
+                break;
+            };
+            if Store::open_readonly(&path_for(prior))
+                .and_then(|conn| super::backup::validate(&conn))
+                .is_ok()
+            {
+                verified_prior += 1;
+            }
+        }
+        if verified_prior < MIN_PRESERVED_BACKUPS {
+            unchecked_prior.push(d);
             continue;
         }
         let path = path_for(d);
