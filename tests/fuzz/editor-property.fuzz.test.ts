@@ -1,4 +1,5 @@
 import { assert, it } from 'vitest';
+import { Lexer } from 'marked';
 import type { EditorState, Selection } from '../../src/history';
 import { computeLineDiff, collapseDiffHunks } from '../../src/diff';
 import { closeFence, wrapSelection } from '../../src/editor/autopair';
@@ -105,6 +106,38 @@ it('keeps every command selection in UTF-16 bounds on 2048 mixed Markdown notes'
   });
   assert.deepEqual([...hits].sort(), ['enter', 'unwrap', 'indent', 'format', 'link', 'line', 'code', 'row+', 'row-',
     'align', 'pair', 'fence', 'toggle', 'paste'].sort());
+});
+
+it('renders the selected inline-code payload and restores its exact source selection', () => {
+  corpus(({ pick, rand }) => {
+    const ticks = '`'.repeat(1 + rand(6));
+    const word = pick(words);
+    const payload = pick([ticks + word, word + ticks, word + ticks + word, ' ' + word + ticks + ' ']);
+    const source = 'a ' + payload + ' z';
+    const selection = { start: 2, end: 2 + payload.length, direction: pick(['forward', 'backward'] as const) };
+    const command = toggleFormat(source, selection, '`');
+    const tokens = Lexer.lexInline(command.text.slice(2, -2));
+    assert.equal(tokens.length, 1);
+    assert.deepInclude(tokens[0], { type: 'codespan', text: payload });
+    assert.equal(command.text.slice(command.selection.start, command.selection.end), payload);
+    const reverted = toggleFormat(command.text, command.selection, '`');
+    assert.deepEqual({ text: reverted.text, selection: reverted.selection }, { text: source, selection });
+  });
+});
+
+it('moves complete list payloads across their physical separator and reverses the move', () => {
+  corpus(({ pick, rand }) => {
+    const q = pick(['', '> ', '> > ']), nl = () => pick(endings);
+    const first = q + '- parent ' + pick(words) + nl() + q + 'lazy ' + pick(words) + nl() + q + '  - child';
+    const second = q + '- sibling ' + pick(words) + nl() + q + 'more';
+    const gap = rand(2) ? nl() : nl() + q + ' ' + nl();
+    const text = first + gap + second, selection = caret(first.indexOf('parent') + rand(6));
+    const moved = lineCommand(text, selection, 'down')!;
+    assert.equal(moved.text, second + gap + first);
+    assert.deepEqual(moved.selection, caret(second.length + gap.length + selection.start));
+    const original = lineCommand(moved.text, moved.selection, 'up')!;
+    assert.deepEqual({ text: original.text, selection: original.selection }, { text, selection });
+  });
 });
 
 it('finds literal code-point sequences at exact UTF-16 offsets', () => {

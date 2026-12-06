@@ -37,19 +37,19 @@ export function offsetRuns(leaf: HTMLElement, source: string, links: Links) {
 export class SelectionBridge {
   constructor(private tree: RenderTree, private leafShift: (leaf: HTMLElement, start: number) => number) {}
 
-  keyboardSelection(target: Element, selection: Selection, length: number): Selection {
-    const block = target.closest<HTMLElement>('.markdown-block');
-    if (block) {
-      const leaf = this.resolveLeaf(block, target);
+  readingSelection(cached: Selection, live: Selection | undefined): Selection {
+    if (live) return live;
+    const focus = document.activeElement;
+    const block = focus?.closest<HTMLElement>('.markdown-block');
+    if (focus && block && this.tree.preview.contains(block) && !focus.closest('button,input,textarea')) {
+      const leaf = this.resolveLeaf(block, focus);
       const range = leaf && this.tree.ranges.get(leaf);
-      const start = range && leaf ? range.start + this.leafShift(leaf, range.start) : Number(block.dataset.start);
-      if (Number.isFinite(start) && (!range || selection.start < start || selection.end > start + range.source.length)) {
+      if (leaf && range) {
+        const start = range.start + this.leafShift(leaf, range.start);
         return { start, end: start, direction: 'none' };
       }
     }
-    const start = Math.min(length, Math.max(0, selection.start));
-    const end = Math.min(length, Math.max(start, selection.end));
-    return { start, end, direction: selection.direction };
+    return cached;
   }
 
   click(e: MouseEvent, target: Element | null, samePoint: boolean, mode: EditMode,
@@ -108,9 +108,9 @@ export class SelectionBridge {
     }
     return nearest;
   }
-  renderedSelection(): Selection | undefined {
+  renderedSelection(includeCaret = false): Selection | undefined {
     const selection = window.getSelection();
-    if (!selection || selection.isCollapsed || !selection.rangeCount) return;
+    if (!selection || selection.isCollapsed && !includeCaret || !selection.rangeCount) return;
     const range = selection.getRangeAt(0);
     if (!this.tree.preview.contains(range.startContainer) || !this.tree.preview.contains(range.endContainer)) return;
     if (this.tree.input.contains(range.startContainer) || this.tree.input.contains(range.endContainer)) return;
@@ -124,6 +124,7 @@ export class SelectionBridge {
       return range.start + shift + this.sourceOffset(leaf, node, offset);
     };
     const start = position(first, range.startContainer, range.startOffset, false);
+    if (range.collapsed && first.contains(range.startContainer)) return { start, end: start, direction: 'none' };
     const end = position(last, range.endContainer, range.endOffset, true);
     if (end <= start) return;
     const backward = selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset;

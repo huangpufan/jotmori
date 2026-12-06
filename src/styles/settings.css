@@ -2,7 +2,18 @@
 #capture-shortcut-record { flex-shrink: 1; min-width: 0; }
 #shortcut-record { max-width: 45%; }
 .settings-content fieldset { min-width: 0; }
-.maintenance-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.settings-content select {
+  font: inherit;
+  font-size: 13px;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 6px 10px;
+  max-width: 100%;
+}
+.settings-content select:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+.maintenance-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
 
 .shortcut-recorder {
   min-width: 0;

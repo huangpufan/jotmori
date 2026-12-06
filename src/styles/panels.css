@@ -18,7 +18,7 @@
 .filter-chip[aria-pressed="true"], .history-tabs button[aria-pressed="true"],
 .tag-pill[aria-pressed="true"], .starred-filter[aria-pressed="true"] {
   background: var(--tint);
-  color: var(--blue);
+  color: var(--blue-text);
   border-color: color-mix(in srgb, var(--blue) 35%, var(--line));
 }
 
@@ -32,6 +32,7 @@
   background: var(--surface);
   overflow-wrap: anywhere;
 }
+.history-hit > [role="gridcell"]:first-child { display: grid; gap: 6px; }
 .history-hit + .history-hit { margin-top: 6px; }
 .history-hit-snippet { margin: 0; }
 
@@ -82,10 +83,10 @@ dialog.panel .note-row button kbd {
   padding: 1px 6px;
   border: 1px solid var(--line);
   border-radius: 4px;
-  font: 11px/1.5 Consolas, monospace;
+  font: 11px/1.5 var(--mono);
   color: var(--muted);
 }
-.note-row.selected, .note-row[aria-selected="true"] {
+.history-hit[aria-selected="true"], .note-row.selected, .note-row[aria-selected="true"] {
   background: var(--tint);
   box-shadow: inset 0 0 0 2px var(--accent);
 }
@@ -111,3 +112,19 @@ dialog.panel .note-row button kbd {
   background: var(--danger);
   color: var(--surface);
 }
+
+.shortcut-sheet {
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  align-items: start;
+  gap: 18px 28px;
+  padding-block: 8px;
+}
+.shortcut-sheet h2 { margin: 0 0 6px; color: var(--muted); font-size: 12px; }
+.shortcut-sheet dl { margin: 0; display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 4px 8px; font-size: 13px; }
+.shortcut-sheet dd { margin: 0; text-align: end; }
+.shortcut-sheet kbd { font: 11px/1.6 var(--mono); background: var(--hover); border-radius: 4px; padding: 2px 5px; }
+.shortcut-sheet:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }

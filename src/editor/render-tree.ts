@@ -1,3 +1,4 @@
+import { editorButton, element, setLabel } from './dom';
 import { lineStart } from './line-ops';
 import { tableCell, tablePieces } from './table-edit';
 import { marked, type Token, type Tokens, type TokensList, type Links } from 'marked';
@@ -49,7 +50,7 @@ export class RenderTree {
       if (leaf.end >= end) return leaf.el;
     }
   }
-  readonly fences = new WeakMap<HTMLElement, { continuation: string; empty: boolean }>();
+  readonly fences = new WeakMap<HTMLElement, { continuation: string; empty?: 'opening' | 'closing' }>();
   private missingCells = new WeakMap<HTMLElement, { before: string; after: string }>();
   cellPadding(leaf: HTMLElement) {
     return this.missingCells.get(leaf);
@@ -132,42 +133,46 @@ export class RenderTree {
   }
 
   styleField(local: boolean, block?: HTMLElement) {
-    this.input.style.fontSize = ''; this.input.style.fontWeight = ''; this.input.style.lineHeight = ''; this.input.style.fontFamily = ''; this.input.style.minHeight = '';
+    const target = this.input.style;
+    const properties = ['fontSize', 'fontWeight', 'lineHeight', 'fontFamily'] as const;
+    for (const key of properties) target[key] = '';
+    target.minHeight = '';
     if (local && block) {
-      const style = getComputedStyle(block);
-      this.input.style.fontSize = style.fontSize; this.input.style.fontWeight = style.fontWeight;
-      this.input.style.lineHeight = style.lineHeight; this.input.style.fontFamily = style.fontFamily;
+      const source = getComputedStyle(block);
+      for (const key of properties) target[key] = source[key];
     }
   }
 
   mountField(start: number, end: number, local: boolean, block?: HTMLElement) {
+    const { input, preview } = this;
     if (local && block) {
       const children = document.createDocumentFragment();
       while (block.firstChild) children.append(block.firstChild);
       this.local = { leaf: block, children };
-      block.append(this.input);
+      block.append(input);
     }
-    else if (block && start === end) block.before(this.input);
-    else if (block) block.replaceWith(this.input);
+    else if (block && start === end) block.before(input);
+    else if (block) block.replaceWith(input);
     else {
       const next = this.blockAtOrAfter(start + 1);
-      this.preview.insertBefore(this.input, next?.el.hasAttribute('data-start') ? next.el : this.preview.lastChild);
+      preview.insertBefore(input, next?.el.hasAttribute('data-start') ? next.el : preview.lastChild);
     }
-    if (!local && start < end) this.preview.querySelectorAll<HTMLElement>('.markdown-block').forEach(el => { const offset = Number(el.dataset.start); if (offset >= start && offset < end) el.remove(); });
+    if (!local && start < end) preview.querySelectorAll<HTMLElement>('.markdown-block').forEach(el => { const offset = Number(el.dataset.start); if (offset >= start && offset < end) el.remove(); });
   }
 
   updateLabels() {
-    this.preview.setAttribute('aria-label', this.labels.markdownBody);
-    if (this.preview.dataset.ctrlHint !== undefined) this.preview.dataset.ctrlHint = this.labels.externalLinkTooltip;
-    for (const el of this.preview.querySelectorAll<HTMLElement>(':scope > .markdown-block[aria-label], .markdown-leaf')) {
-      if (el.parentElement === this.preview || (this.ranges.has(el) && !el.matches('h1,h2,h3,h4,h5,h6,.markdown-blank-line'))) {
-        el.setAttribute('aria-label', this.labels.editParagraph);
+    const { preview, labels } = this;
+    setLabel(preview, labels.markdownBody);
+    if (preview.dataset.ctrlHint !== undefined) preview.dataset.ctrlHint = labels.externalLinkTooltip;
+    for (const el of preview.querySelectorAll<HTMLElement>(':scope > .markdown-block[aria-label], .markdown-leaf')) {
+      if (el.parentElement === preview || (this.ranges.has(el) && !el.matches('h1,h2,h3,h4,h5,h6,.markdown-blank-line'))) {
+        setLabel(el, labels.editParagraph);
       }
     }
-    this.preview.querySelector(':scope > .markdown-append')?.setAttribute('aria-label', this.labels.appendText);
-    for (const button of this.preview.querySelectorAll<HTMLButtonElement>('.code-copy')) {
+    preview.querySelector(':scope > .markdown-append')?.setAttribute('aria-label', labels.appendText);
+    for (const button of preview.querySelectorAll<HTMLButtonElement>('.code-copy')) {
       const key = this.copyLabels.get(button);
-      if (key) button.title = button.ariaLabel = this.labels[key];
+      if (key) button.title = button.ariaLabel = labels[key];
     }
   }
 
@@ -215,12 +220,11 @@ export class RenderTree {
     // The passive badge is painted by CSS. Mount its native control when the
     // block receives pointer or keyboard focus, in the same grid cell.
     const pre = code.parentElement!;
-    const badge = document.createElement('button');
-    badge.type = 'button'; badge.className = 'code-language';
-    badge.textContent = copy.dataset.lang!;
+    const badge = editorButton('code-language', copy.dataset.lang);
     const locked = () => this.signal.aborted || this.input.readOnly || this.input.disabled || this.registry.composing;
+    let control: HTMLElement = badge;
     const show = () => {
-      if (locked() || pre.querySelector('.code-language')) return;
+      if (locked() || control.parentElement === pre) return;
       badge.title = badge.ariaLabel = document.documentElement.lang === 'en-US' ? 'Edit code language' : '编辑代码语言';
       copy.before(badge);
     };
@@ -247,8 +251,8 @@ export class RenderTree {
       const raw = opening.slice(marker + delimiter.length);
       const start = end - raw.trimStart().length;
       const previous = raw.trim();
-      const field = document.createElement('input');
-      field.className = 'code-language'; field.value = previous; field.ariaLabel = badge.ariaLabel;
+      const field = element('input', 'code-language'); field.value = previous; field.ariaLabel = badge.ariaLabel;
+      control = field;
       badge.replaceWith(field);
       let composing = false;
       field.addEventListener('compositionstart', () => { composing = true; });
@@ -270,6 +274,7 @@ export class RenderTree {
           }
         }
         field.onblur = null;
+        control = badge;
         field.replaceWith(badge);
         if (focus) badge.focus({ preventScroll: true });
       };
@@ -288,13 +293,13 @@ export class RenderTree {
   private addCodeCopy(code: HTMLElement, token: Tokens.Code, root: Token, fence: RegExpMatchArray | null) {
     const pre = code.parentElement!;
     const language = [...code.classList].find(c => c.startsWith('language-'))?.slice(9);
-    const button = document.createElement('button');
-    button.type = 'button'; button.className = 'code-copy icon-button';
+    const button = editorButton('code-copy icon-button');
     if (language) button.dataset.lang = language;
     const feedback = (key: CopyLabel, glyph: string, copied = false) => {
       this.copyLabels.set(button, key);
       const label = this.labels[key];
-      button.setAttribute('aria-label', label); button.title = label;
+      setLabel(button, label);
+      button.title = label;
       button.innerHTML = icon(glyph); button.classList.toggle('copied', copied);
     };
     feedback('copyCode', 'copy');
@@ -326,7 +331,7 @@ export class RenderTree {
     element.dataset.editEnd = String(end);
     element.dataset.source = source;
     element.classList.add('markdown-leaf'); element.tabIndex = 0;
-    if (!/^H[1-6]$/.test(element.tagName)) element.setAttribute('aria-label', this.labels.editParagraph);
+    if (!/^H[1-6]$/.test(element.tagName)) setLabel(element, this.labels.editParagraph);
   }
   private itemBlocks(owner: HTMLElement, task: boolean) {
     const blocks: HTMLElement[] = [];
@@ -340,7 +345,7 @@ export class RenderTree {
         if (nodes.some(node => node.textContent?.trim() || node instanceof Element)) {
           // Serializer whitespace next to a block is outside the inline text.
           if (nodes[0] instanceof Text && nodes[0].data.startsWith('\n')) nodes[0] = nodes[0].splitText(1);
-          const span = document.createElement('span');
+          const span = element('span');
           nodes[0].before(span); span.append(...nodes); blocks.push(span);
         }
         nodes = [];
@@ -422,7 +427,7 @@ export class RenderTree {
         }
         insertBlanks(previousEnd, item.raw.length);
         if (!item.tokens.length) {
-          const span = document.createElement('span'); owner.prepend(span);
+          const span = element('span'); owner.prepend(span);
           mark(span, base + offsets[0], base + offsets[0]);
         }
       }
@@ -456,8 +461,9 @@ export class RenderTree {
         if (closing) end = closing.index;
         mark(code, start, Math.max(start, end));
         if (fence) {
-          const continuation = fenceContinuation(this.text, this.ranges.get(code)!.start, fence[1]);
-          this.fences.set(code, { continuation, empty: !!closing && closing.index < start });
+          const emptyOpening = !fence[0].endsWith('\n') && this.ranges.get(code)!.start === this.text.length;
+          const continuation = fenceContinuation(this.text, this.ranges.get(code)!.start, fence[1], emptyOpening);
+          this.fences.set(code, { continuation, empty: emptyOpening ? 'opening' : closing && closing.index < start ? 'closing' : undefined });
         }
         this.addCodeCopy(code, token as Tokens.Code, root, fence);
       }
@@ -478,7 +484,7 @@ export class RenderTree {
           // Keep empty columns in the index and only split on unescaped pipes.
           const parts = tablePieces(line);
           Array.from(cells).forEach((cell, index) => {
-            const leaf = document.createElement('span'); leaf.className = 'table-cell-content';
+            const leaf = element('span', 'table-cell-content');
             leaf.append(...cell.childNodes); cell.append(leaf);
             const { start, end, padding } = tableCell(parts, index);
             if (padding) this.missingCells.set(leaf, padding);
@@ -502,7 +508,7 @@ export class RenderTree {
   private renderHTMLContexts(parts: RenderBlock[]) {
     for (let i = 0; i < parts.length; i++) {
       const first = parts[i];
-      if (!/<(?:table|title|textarea)(?=[\s>])/i.test(first.html)) continue;
+      if (!crossBlockHTML.test(first.html)) continue;
       const context = openHTMLContext(first.html);
       if (!context) continue;
       const close = new RegExp('</' + context + '\\s*>', 'i');
@@ -546,9 +552,8 @@ export class RenderTree {
   }
 
   private buildBlock(token: Token, start: number, original: (at: number) => number, mark: Mark, links: Links) {
-    const block = document.createElement('div');
-    block.className = 'markdown-block'; block.dataset.start = String(original(start));
-    block.tabIndex = 0; block.setAttribute('aria-label', this.labels.editParagraph);
+    const block = element('div', 'markdown-block'); block.dataset.start = String(original(start));
+    block.tabIndex = 0; setLabel(block, this.labels.editParagraph);
     const html = marked.parser(Object.assign([token], { links }));
     sanitizedHTML(block, html);
     if (token.type === 'space') {
@@ -682,9 +687,8 @@ export class RenderTree {
     const original = (at: number) => map?.offsets[at] ?? at;
     let normalizedStart = 0;
     if (!tokens) {
-      const block = document.createElement('div');
-      block.className = 'markdown-block';
-      const literal = document.createElement('pre');
+      const block = element('div', 'markdown-block');
+      const literal = element('pre');
       literal.textContent = text;
       this.mark(literal, 0, text.length, text);
       block.append(literal);
@@ -710,13 +714,12 @@ export class RenderTree {
     if (contexts) this.renderHTMLContexts(contexts);
     // Marked absorbs a single terminating newline into the previous token.
     if (normalized.endsWith('\n') && tokens && tokens.at(-1)?.type !== 'space') {
-      const trailingLine = document.createElement('div');
-      trailingLine.className = 'markdown-block';
+      const trailingLine = element('div', 'markdown-block');
       trailingLine.append(blankLine('', normalized.length, mark));
       this.blocks.push({ el: trailingLine, start: text.length, end: text.length, leaves: [], tasks: [] });
       fragment.append(trailingLine);
     }
-    const append = document.createElement('button'); append.type = 'button'; append.className = 'markdown-append'; append.setAttribute('aria-label', this.labels.appendText);
+    const append = editorButton('markdown-append'); setLabel(append, this.labels.appendText);
     append.onclick = () => { if (!this.signal.aborted) appendAtEnd(); };
     for (const block of this.blocks) {
       this.indexBlock(block, this.links);

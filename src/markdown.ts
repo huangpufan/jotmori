@@ -1,3 +1,4 @@
+import { element, listeners, setLabel } from './editor/dom';
 import type { Links, TokensList } from 'marked';
 import { safeMarkedLexer } from './editor/safe-marked';
 import { isMarkdown } from './editor/html';
@@ -10,6 +11,8 @@ import { paintMatches, revealRange, validRange } from './editor/find-view';
 export type { MarkdownEditorLabels, EditorCommand } from './editor/types';
 import type { Selection } from './history';
 import { wrapSelection } from './editor/autopair';
+import { lineEnd, lineEnding } from './editor/line-ops';
+import { toggleAlignment } from './editor/table-edit';
 import { editingHandlers, smartEnter } from './editor/ergonomics';
 import { FindReplaceController, type FindMatch, type FindOptions } from './editor/find-replace';
 import { taskAtPointer, toggleTask } from './editor/task-toggle';
@@ -25,7 +28,7 @@ export class MarkdownEditor {
   private sourceText = '';
   private prefix = '';
   private suffix = '';
-  private preview = document.createElement('div');
+  private preview = element('div', 'markdown-document');
   private mode: EditMode = 'source';
   private get editing() { return this.mode !== 'reading'; }
   private changeMode(mode: EditMode) {
@@ -35,9 +38,11 @@ export class MarkdownEditor {
     this.preview.dataset.mode = mode;
   }
   private composing = false;
+  private docGeneration = 0;
+  private cancelComposition?: () => void;
   // Clicking the writing area after the last line starts a new line on first input.
   private appendBreak = false;
-  private emptyFence = false;
+  private emptyFence: 'opening' | 'closing' | undefined;
   private afterPaste = false;
   private selection: Selection = { start: 0, end: 0, direction: 'none' };
   private highlights = new FindHighlights(this.preview);
@@ -51,8 +56,10 @@ export class MarkdownEditor {
   private caret: CaretGeometry;
   private replacingMatch = false;
   readonly find: FindReplaceController;
-  constructor(private input: HTMLTextAreaElement, private options: MarkdownEditorOptions = {}) {
+  constructor(private input: HTMLTextAreaElement, options: MarkdownEditorOptions = {}) {
     const signal = this.lifetime.signal;
+    const on = listeners(signal);
+    const { preview } = this;
     this.field = new FieldCodec(input);
     const editor = this;
     this.find = new FindReplaceController({
@@ -84,52 +91,52 @@ export class MarkdownEditor {
       appendAtEnd: this.appendAtEnd.bind(this), clearAfterPaste: () => { this.afterPaste = false; },
       leafShift: this.leafShift.bind(this), replaceRange: this.replaceRange.bind(this),
     };
-    this.tree = new RenderTree(input, this.preview, actions, this.labels, signal);
+    this.tree = new RenderTree(input, preview, actions, this.labels, signal);
     this.bridge = new SelectionBridge(this.tree, actions.leafShift);
     this.caret = new CaretGeometry(this.tree, this.bridge, actions, signal);
+    const { tree, field, caret, find } = this;
     input.rows = 1; input.wrap = 'soft';
-    this.preview.className = 'markdown-document';
-    this.preview.tabIndex = 0;
-    this.preview.setAttribute('aria-label', this.labels.markdownBody);
-    input.before(this.preview);
-    this.preview.append(input);
+    preview.tabIndex = 0;
+    setLabel(preview, this.labels.markdownBody);
+    input.before(preview);
+    preview.append(input);
     let width = 0;
     this.observer = new ResizeObserver(() => {
-      const next = this.preview.clientWidth;
+      const next = preview.clientWidth;
       if (next === width) return;
-      width = next; this.tree.fitTables();
-      if (this.editing && !input.hidden) this.caret.resize();
+      width = next; tree.fitTables();
+      if (this.editing && !input.hidden) caret.resize();
     });
-    this.observer.observe(this.preview);
-    input.addEventListener('input', event => {
+    this.observer.observe(preview);
+    on(input, 'input', event => {
       const type = (event as InputEvent).inputType;
       if (!this.applyingCommand && (type === 'insertLineBreak' || type === 'insertParagraph')) {
-        const prefix = this.tree.fences.get(input.parentElement!)?.continuation;
+        const prefix = tree.fences.get(input.parentElement!)?.continuation;
         const at = input.selectionStart;
         if (prefix && input.value[at - 1] === '\n') input.setRangeText(prefix, at, at, 'end');
       }
-      this.field.sync();
+      field.sync();
       if (!this.composing && !(event as InputEvent).isComposing) this.materializeBreak();
-      this.caret.resize();
-      if (this.find.query && this.editing && !this.composing && !this.replacingMatch) this.find.refresh();
-    }, { signal });
-    input.addEventListener('compositionstart', () => { this.composing = true; }, { signal });
-    input.addEventListener('compositionend', () => {
+      caret.resize();
+      if (find.query && this.editing && !this.composing && !this.replacingMatch) find.refresh();
+    });
+    on(input, 'compositionstart', () => { this.composing = true; });
+    on(input, 'compositionend', () => {
       this.composing = false;
       this.materializeBreak();
-      if (this.find.query) this.find.refresh();
-    }, { signal });
-    input.addEventListener('blur', () => {
+      if (find.query) find.refresh();
+    });
+    on(input, 'blur', () => {
       const timer = setTimeout(() => {
         this.blurTimers.delete(timer);
         // Keep plain notes and the empty-note writing surface immediately editable.
         if (document.activeElement?.closest('.jot-find-bar')) return;
-        if (!this.editing || this.preview.contains(document.activeElement) || this.composing || !this.input.value) return;
+        if (!this.editing || preview.contains(document.activeElement) || this.composing || !input.value) return;
         this.finishReading({ requireMarkdown: true });
       }, 0);
       this.blurTimers.add(timer);
-    }, { signal });
-    input.addEventListener('input', event => {
+    });
+    on(input, 'input', event => {
       if (this.applyingCommand || (event as InputEvent).inputType !== 'insertFromPaste' || this.mode !== 'source') return;
       const registry = this.ranges, pasted = this.text;
       queueMicrotask(() => {
@@ -139,10 +146,10 @@ export class MarkdownEditor {
           if (isMarkdown(pasted, tokens)) this.renderPaste(tokens);
         }
       });
-    }, { signal });
-    const keys = editingHandlers(actions, this.tree, this.bridge, this.caret);
+    });
+    const keys = editingHandlers(actions, tree, this.bridge, caret);
     // Text services can insert a character without sending a printable keydown.
-    input.addEventListener('beforeinput', e => {
+    on(input, 'beforeinput', e => {
       if (e.defaultPrevented || !e.cancelable || e.inputType !== 'insertText' || !e.data || e.isComposing ||
           this.composing || input.disabled || input.readOnly || input.selectionStart === input.selectionEnd) return;
       const command = wrapSelection(this.text, this.getSelection(), e.data);
@@ -150,8 +157,8 @@ export class MarkdownEditor {
       e.preventDefault();
       e.stopImmediatePropagation();
       this.applyCommand(command, command.inputType, true);
-    }, { capture: true, signal });
-    input.addEventListener('keydown', e => {
+    }, true);
+    on(input, 'keydown', e => {
       keys.fieldKey(e);
       // Marked may trim the trailing padding from an empty list marker,
       // leaving the editable caret inside the marker rather than after it.
@@ -167,70 +174,80 @@ export class MarkdownEditor {
         e.preventDefault();
         this.applyCommand(exit, exit.inputType, true, true);
       }
-    }, { signal });
-    input.addEventListener('paste', keys.fieldPaste, { signal });
-    this.preview.addEventListener('paste', keys.previewPaste, { signal });
-    this.preview.addEventListener('dragstart', e => e.preventDefault(), { signal });
-    const pointer = this.caret.pointerHandlers(actions, this.labels, url => this.options.onOpenExternalUrl?.(url));
-    this.preview.addEventListener('pointerdown', pointer.pointerDown, { signal });
-    this.preview.addEventListener('pointerover', pointer.pointerOver, { signal });
-    this.preview.addEventListener('pointerout', pointer.pointerOut, { signal });
-    this.preview.addEventListener('pointercancel', pointer.pointerCancel, { signal });
-    this.preview.addEventListener('click', e => {
+    });
+    on(input, 'paste', keys.fieldPaste);
+    on(preview, 'paste', keys.previewPaste);
+    on(preview, 'dragstart', e => e.preventDefault());
+    const pointer = caret.pointerHandlers(actions, this.labels, url => options.onOpenExternalUrl?.(url));
+    on(preview, 'pointerdown', pointer.pointerDown);
+    on(preview, 'pointerover', pointer.pointerOver);
+    on(preview, 'pointerout', pointer.pointerOut);
+    on(preview, 'pointercancel', pointer.pointerCancel);
+    on(preview, 'click', e => {
       if (this.mode === 'local' && e.target !== input && !input.disabled && !input.readOnly && !this.composing) {
-        const marker = taskAtPointer(e, this.tree.taskMarkers);
+        const marker = taskAtPointer(e, tree.taskMarkers);
         if (marker !== undefined) {
           e.preventDefault(); e.stopPropagation();
           const text = this.text;
           const active = this.ranges.get(input.parentElement!)!;
-          const shift = marker >= active.end ? text.length - this.tree.text.length : 0;
+          const shift = marker >= active.end ? text.length - tree.text.length : 0;
           const next = toggleTask(text, marker + shift, this.getSelection());
           if (next && this.applyCommand({ ...next, inputType: 'insertReplacementText' })) {
             this.render();
-            this.preview.focus({ preventScroll: true });
+            preview.focus({ preventScroll: true });
           } else input.focus({ preventScroll: true });
           return;
         }
       }
       pointer.click(e);
-    }, { signal });
-    this.preview.addEventListener('cut', keys.previewCut, { signal });
+    });
+    on(preview, 'cut', keys.previewCut);
     const beginReadingIME = (target: EventTarget | null) => {
       if (this.mode !== 'reading' || input.readOnly || input.disabled || !(target instanceof Element) || target.closest('button,input')) return false;
-      const range = this.bridge.renderedSelection() ?? this.bridge.keyboardSelection(target, this.selection, this.text.length);
+      const range = this.getActiveSelection();
       window.getSelection()?.removeAllRanges();
       this.resumeAt(range);
       return true;
     };
-    this.preview.addEventListener('keydown', e => {
+    on(preview, 'keydown', e => {
       if ((e.key === 'Process' || e.key === 'Unidentified') && beginReadingIME(e.target)) return;
       if (e.isComposing) return;
       keys.previewKey(e);
-    }, { signal, capture: true });
+    }, true);
     // Some IMEs start on the reading surface without a preceding keydown.
     // Forward the composition boundary to the field that owns undo and save.
-    this.preview.addEventListener('compositionstart', e => {
+    on(preview, 'compositionstart', e => {
       const target = e.target;
       if (!(target instanceof Element) || target === input || !beginReadingIME(target)) return;
-      const before = this.field.fieldSource(), selection = this.getSelection();
+      const before = field.fieldSource(), selection = this.getSelection();
       const base = this.prefix.length;
+      const generation = this.docGeneration;
+      const composition = new AbortController();
+      const cleanup = () => {
+        composition.abort();
+        if (this.cancelComposition === cleanup) {
+          this.cancelComposition = undefined;
+          this.composing = false;
+        }
+      };
+      this.cancelComposition = cleanup;
       const finish = (event: Event) => {
-        if (event.target !== target) return;
+        if (event.target !== target || generation !== this.docGeneration) return;
         const data = (event as CompositionEvent).data;
-        const end = selection.end + this.field.fieldSource().length - before.length;
+        const end = selection.end + field.fieldSource().length - before.length;
         if (data) this.applyFieldEdit({ ...selection, end }, data, 'insertCompositionText');
         else {
-          this.field.setField(before, this.prefix + before + this.suffix, base);
-          this.field.selectField(selection.start - base, selection.end - base, selection.direction);
+          field.setField(before, this.prefix + before + this.suffix, base);
+          field.selectField(selection.start - base, selection.end - base, selection.direction);
         }
-        input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data }));
+        if (generation === this.docGeneration) input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data }));
       };
       // The IME can finish on either the original (even detached) node or
       // the now-focused native field. Only the completing target commits.
-      target.addEventListener('compositionend', finish, { signal });
-      input.addEventListener('compositionend', () => target.removeEventListener('compositionend', finish), { once: true, signal });
+      target.addEventListener('compositionend', finish, { signal: composition.signal });
+      input.addEventListener('compositionend', cleanup, { once: true, signal: composition.signal });
       input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: e.data }));
-    }, { signal });
+    });
   }
   private materializeBreak() {
     if (!this.input.value) return;
@@ -238,10 +255,20 @@ export class MarkdownEditor {
       this.prefix += this.field.newline;
       this.appendBreak = false;
     }
-    if (this.emptyFence) {
+    if (this.emptyFence === 'opening') {
+      const cont = this.tree.fences.get(this.input.parentElement!)!.continuation;
+      this.prefix += this.field.newline + cont;
+      if (cont && this.input.value.includes('\n')) {
+        const raw = this.input.value, { selectionStart, selectionEnd } = this.input;
+        const shift = (p: number) => p + (raw.slice(0, p).split('\n').length - 1) * cont.length;
+        this.input.value = raw.replaceAll('\n', '\n' + cont);
+        this.input.setSelectionRange(shift(selectionStart), shift(selectionEnd));
+      }
+      this.emptyFence = undefined;
+    } else if (this.emptyFence === 'closing') {
       const lineStart = Math.max(this.prefix.lastIndexOf('\n'), this.prefix.lastIndexOf('\r')) + 1;
       this.suffix = this.field.newline + this.prefix.slice(lineStart) + this.suffix;
-      this.emptyFence = false;
+      this.emptyFence = undefined;
     }
   }
   private renderPaste(tokens?: TokensList | null) {
@@ -254,7 +281,7 @@ export class MarkdownEditor {
     if (this.mode === 'source') {
       if (this.text) this.render();
     } else {
-      const sel = this.getSelection();
+      const sel = this.getActiveSelection();
       this.edit(0, this.text.length, sel.start);
       this.field.selectField(sel.start, sel.end, sel.direction);
     }
@@ -264,19 +291,55 @@ export class MarkdownEditor {
     if (this.beforeSelection) return this.beforeSelection;
     return this.editing ? this.field.getSelection(this.prefix.length) : this.selection;
   }
-  getActiveSelection(): Selection {
+  getActiveSelection(includeCaret = false): Selection {
     if (this.beforeSelection) return this.beforeSelection;
     if (this.editing) return this.field.getSelection(this.prefix.length);
-    return this.bridge.renderedSelection() ?? this.selection;
+    return this.bridge.readingSelection(this.selection, this.bridge.renderedSelection(includeCaret));
+  }
+  getSelectedMarkdown() {
+    const { start, end } = this.getActiveSelection(true);
+    return start === end ? this.text : this.text.slice(start, end);
+  }
+
+  cycleTableAlignment(target?: Selection) {
+    if (this.composing || this.input.disabled || this.input.readOnly) return false;
+    const text = this.text, selection = target ?? this.getActiveSelection(true);
+    const local = this.mode === 'local';
+    // A modified full-source field can have a different table structure.
+    const refresh = this.mode === 'source' && text !== this.tree.text;
+    const focused = document.activeElement === this.input;
+    if (refresh) this.finishReading({ focus: false });
+    const leaf = local ? this.input.parentElement : this.tree.containing(selection.start, selection.end);
+    const cell = leaf?.matches('.table-cell-content') && leaf.closest<HTMLTableCellElement>('th,td');
+    const header = cell && cell.closest('table')?.rows[0];
+    const first = header && this.tree.leaves(header)[0];
+    const headerStart = first ? this.ranges.get(first)?.start : undefined;
+    if (refresh) {
+      this.showSource(text, selection);
+      if (focused) this.input.focus({ preventScroll: true });
+    }
+    if (!cell || headerStart === undefined) return false;
+    const end = lineEnd(text, headerStart), delimiter = end + lineEnding(text, end).length;
+    const command = toggleAlignment(text, delimiter, cell.cellIndex, true);
+    if (!command) return false;
+    const shift = selection.start < delimiter ? 0 : command.text.length - text.length;
+    command.selection = { start: selection.start + shift, end: selection.end + shift, direction: selection.direction };
+    return this.applyCommand(command, command.inputType, false, local, selection);
   }
   private cancelBlur() {
     for (const timer of this.blurTimers) clearTimeout(timer);
     this.blurTimers.clear();
   }
+  private invalidateDocument() {
+    this.docGeneration++;
+    this.cancelComposition?.();
+    this.composing = false;
+  }
   set(text: string, selection: Selection) {
+    this.invalidateDocument();
     this.cancelBlur();
     this.caret.reset();
-    this.appendBreak = false; this.emptyFence = false; this.afterPaste = false;
+    this.appendBreak = false; this.emptyFence = undefined; this.afterPaste = false;
     this.prefix = ''; this.suffix = ''; this.sourceText = text; this.selection = selection; this.changeMode('reading');
     for (const property of ['font-size', 'font-weight', 'line-height', 'font-family', 'min-height']) this.input.style.removeProperty(property);
     const tokens = text ? safeMarkedLexer(text) : null;
@@ -293,23 +356,24 @@ export class MarkdownEditor {
     this.caret.resize();
   }
   private edit(start: number, end: number, caret = 0, target?: HTMLElement, takeFocus = true) {
-    const scrollTop = this.preview.scrollTop;
+    const { tree, input, preview, field } = this;
+    const scrollTop = preview.scrollTop;
     const text = this.text;
     const local = !!target;
     let block: HTMLElement | undefined;
-    ({ block, start, end, caret } = this.tree.resolveEditBlock(start, end, caret, target,
+    ({ block, start, end, caret } = tree.resolveEditBlock(start, end, caret, target,
       this.editing ? () => this.finishReading({ focus: !takeFocus }) : undefined));
     this.appendBreak = false;
-    this.tree.styleField(local, block);
-    this.prefix = text.slice(0, start); this.suffix = text.slice(end); this.field.setField(text.slice(start, end), text, start);
-    this.emptyFence = !!block && !!this.tree.fences.get(block)?.empty;
-    this.changeMode(local ? 'local' : start === 0 && end === text.length ? 'source' : 'insertion'); this.input.hidden = false;
-    this.tree.mountField(start, end, local, block);
-    if (takeFocus) this.input.focus({ preventScroll: true });
-    this.field.selectField(caret, caret);
+    tree.styleField(local, block);
+    this.prefix = text.slice(0, start); this.suffix = text.slice(end); field.setField(text.slice(start, end), text, start);
+    this.emptyFence = block && tree.fences.get(block)?.empty;
+    this.changeMode(local ? 'local' : start === 0 && end === text.length ? 'source' : 'insertion'); input.hidden = false;
+    tree.mountField(start, end, local, block);
+    if (takeFocus) input.focus({ preventScroll: true });
+    field.selectField(caret, caret);
     this.caret.resize();
-    this.preview.scrollTop = scrollTop;
-    this.input.dispatchEvent(new Event('select'));
+    preview.scrollTop = scrollTop;
+    input.dispatchEvent(new Event('select'));
   }
   private activateLeaf(leaf: HTMLElement, caret: number, takeFocus = true) {
     if (leaf.contains(this.input)) {
@@ -331,19 +395,20 @@ export class MarkdownEditor {
   private applyingCommand = false;
 
   private showSource(text: string, selection: Selection) {
-    const focused = document.activeElement === this.input;
+    const { input, preview } = this;
+    const focused = document.activeElement === input;
     this.tree.clear();
     this.ranges = new WeakMap();
     this.prefix = ''; this.suffix = '';
-    this.appendBreak = false; this.emptyFence = false;
+    this.appendBreak = false; this.emptyFence = undefined;
     this.changeMode('source');
-    if (this.input.parentElement !== this.preview) this.preview.prepend(this.input);
-    for (const child of [...this.preview.children]) if (child !== this.input) child.remove();
-    for (const property of ['font-size', 'font-weight', 'line-height', 'font-family', 'min-height']) this.input.style.removeProperty(property);
-    this.input.hidden = false;
+    if (input.parentElement !== preview) preview.prepend(input);
+    for (const child of [...preview.children]) if (child !== input) child.remove();
+    for (const property of ['font-size', 'font-weight', 'line-height', 'font-family', 'min-height']) input.style.removeProperty(property);
+    input.hidden = false;
     this.field.setField(text, text);
     this.field.selectField(selection.start, selection.end, selection.direction);
-    if (focused) this.input.focus({ preventScroll: true });
+    if (focused) input.focus({ preventScroll: true });
     this.caret.resize();
   }
 
@@ -363,7 +428,7 @@ export class MarkdownEditor {
       this.render();
       if (hadFocus && !this.preview.contains(document.activeElement)) this.preview.focus({ preventScroll: true });
     } else if (!rebindCell && selection.start >= left && selection.end <= right && text.startsWith(this.prefix) && text.endsWith(this.suffix)) {
-      if (!fromKeyboard) { this.appendBreak = false; this.emptyFence = false; }
+      if (!fromKeyboard) { this.appendBreak = false; this.emptyFence = undefined; }
       this.field.setField(text.slice(left, right), text, left);
       this.field.selectField(selection.start - left, selection.end - left, selection.direction);
     } else {
@@ -422,7 +487,8 @@ export class MarkdownEditor {
   }
   private applyFieldEdit(range: Selection, replacement: string, inputType: string) {
     const init = { bubbles: true, inputType, data: replacement || null };
-    if (!this.beforeInput(init)) return false;
+    const generation = this.docGeneration;
+    if (!this.beforeInput(init) || generation !== this.docGeneration) return false;
     this.writeField(range, replacement, init);
     return true;
   }
@@ -431,10 +497,12 @@ export class MarkdownEditor {
     const init = { bubbles: true, inputType, data: replacement || null };
     // Preserve the live DOM selection and field until the host accepts the edit.
     if (!this.beforeInput(init, before)) return;
-    if (finish === 'caret') {
+    const pasteLeaf = finish === 'paste' && selection.start === selection.end && this.tree.containing(selection.start);
+    if (finish === 'caret' || pasteLeaf && this.tree.fences.get(pasteLeaf)?.empty) {
       this.resumeAt(before);
       if (selection.start >= this.prefix.length && selection.end <= this.text.length - this.suffix.length) {
         this.writeField(selection, replacement, init);
+        if (finish === 'paste') this.renderPaste();
         return;
       }
     }
@@ -474,40 +542,41 @@ export class MarkdownEditor {
   private finishReading({ tokens, focus = true, requireMarkdown = false, retainMatches = false }: {
     tokens?: TokensList | null; focus?: boolean; requireMarkdown?: boolean; retainMatches?: boolean;
   }) {
-    const scrollTop = this.preview.scrollTop;
-    const wasFocused = document.activeElement === this.input;
-    const local = this.mode === 'local' && this.ranges.get(this.input.parentElement!);
+    const { tree, input, preview, find } = this;
+    const scrollTop = preview.scrollTop;
+    const wasFocused = document.activeElement === input;
+    const local = this.mode === 'local' && this.ranges.get(input.parentElement!);
     const field = local ? this.field.fieldSource() : '';
-    const sameBounds = local && this.prefix.length === local.start && this.suffix.length === this.tree.text.length - local.end;
+    const sameBounds = local && this.prefix.length === local.start && this.suffix.length === tree.text.length - local.end;
     const unchanged = sameBounds && field === local.source;
-    const text = unchanged ? this.tree.text : this.text;
+    const text = unchanged ? tree.text : this.text;
     const selection = this.getSelection();
-    if (unchanged && requireMarkdown && !this.tree.markdown) return;
-    if (wasFocused && focus && unchanged) this.preview.focus({ preventScroll: true });
-    const patch = sameBounds && !unchanged && this.tree.preparePatch(text, field, requireMarkdown);
+    if (unchanged && requireMarkdown && !tree.markdown) return;
+    if (wasFocused && focus && unchanged) preview.focus({ preventScroll: true });
+    const patch = sameBounds && !unchanged && tree.preparePatch(text, field, requireMarkdown);
     if (!unchanged && !patch) {
       if (tokens === undefined) tokens = safeMarkedLexer(text);
       if (requireMarkdown && !isMarkdown(text, tokens)) return;
     }
     this.selection = selection;
-    this.appendBreak = false; this.emptyFence = false; this.afterPaste = false;
+    this.appendBreak = false; this.emptyFence = undefined; this.afterPaste = false;
     this.prefix = ''; this.suffix = ''; this.sourceText = text;
     this.field.reset();
-    this.changeMode('reading'); this.input.hidden = true;
-    if (unchanged) this.tree.restoreLocal();
+    this.changeMode('reading'); input.hidden = true;
+    if (unchanged) tree.restoreLocal();
     else if (patch) patch();
     else {
       this.ranges = new WeakMap();
       this.links = tokens?.links ?? {};
-      this.tree.render(text, tokens ?? null, () => this.appendAtEnd());
+      tree.render(text, tokens ?? null, () => this.appendAtEnd());
     }
-    this.input.value = text;
-    this.preview.scrollTop = scrollTop;
-    if (this.find.query && !this.replacingMatch) {
-      if (unchanged || retainMatches) this.paintMatches(this.find.matches, this.find.index);
-      else this.find.refresh();
+    input.value = text;
+    preview.scrollTop = scrollTop;
+    if (find.query && !this.replacingMatch) {
+      if (unchanged || retainMatches) this.paintMatches(find.matches, find.index);
+      else find.refresh();
     }
-    if (wasFocused && focus && !unchanged) this.preview.focus({ preventScroll: true });
+    if (wasFocused && focus && !unchanged) preview.focus({ preventScroll: true });
   }
   private appendAtEnd() {
     if (this.input.readOnly || this.input.disabled || this.composing) return;
@@ -526,6 +595,7 @@ export class MarkdownEditor {
 
   destroy() {
     if (this.lifetime.signal.aborted) return;
+    this.invalidateDocument();
     this.lifetime.abort();
     this.observer.disconnect();
     this.cancelBlur();

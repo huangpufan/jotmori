@@ -1,12 +1,14 @@
+import { editorButton, element, listeners, setLabel } from './dom';
 import { $ } from '../ui/dom';
 import type { I18n } from '../i18n';
 import type { MarkdownEditor } from '../markdown';
+import { exceedsPreviewBudget } from './safe-marked';
 import { touchesFence } from './ergonomics';
 import { lineStart, lineEnd, nearbyEnding } from './line-ops';
 
 export function canOpenSlash(text: string, caret: number) {
   return text[caret - 1] === '/' && lineStart(text, caret) === caret - 1 &&
-    lineEnd(text, caret) === caret && !touchesFence(text, caret - 1, caret);
+    lineEnd(text, caret) === caret && !exceedsPreviewBudget(text) && !touchesFence(text, caret - 1, caret);
 }
 
 export function isoDate(date = new Date()) {
@@ -16,8 +18,9 @@ export function isoDate(date = new Date()) {
 
 export function bindSlash(input: HTMLTextAreaElement, editor: MarkdownEditor, i18n: I18n,
   enabled: () => boolean, signal: AbortSignal) {
-  const menu = document.createElement('div');
-  menu.className = menu.id = 'jot-slash';
+  const on = listeners(signal);
+  const menu = element('div', 'jot-slash');
+  menu.id = menu.className;
   menu.setAttribute('role', 'listbox');
   menu.hidden = true;
   $('.writing').append(menu);
@@ -37,14 +40,14 @@ export function bindSlash(input: HTMLTextAreaElement, editor: MarkdownEditor, i1
     item.scrollIntoView?.({ block: 'nearest' });
   };
   let replacingSelection = false;
-  input.addEventListener('beforeinput', event => {
+  on(input, 'beforeinput', event => {
     const e = event as InputEvent;
     if (e.inputType === 'insertText' && e.data === '/') {
       const { start, end } = editor.getSelection();
       replacingSelection = start !== end;
     }
-  }, { signal });
-  input.addEventListener('input', event => {
+  });
+  on(input, 'input', event => {
     close();
     const e = event as InputEvent;
     if (e.inputType !== 'insertText' || e.data !== '/' || e.isComposing || replacingSelection || !enabled()) return;
@@ -52,7 +55,7 @@ export function bindSlash(input: HTMLTextAreaElement, editor: MarkdownEditor, i1
     if (start !== end || !canOpenSlash(editor.text, end)) return;
     caret = end;
     menu.replaceChildren();
-    menu.setAttribute('aria-label', i18n.t('insertBlock'));
+    setLabel(menu, i18n.t('insertBlock'));
     const t = i18n.t;
     const nl = nearbyEnding(editor.text, caret - 1, caret);
     const templates: [string, string, number?][] = [
@@ -62,12 +65,10 @@ export function bindSlash(input: HTMLTextAreaElement, editor: MarkdownEditor, i1
       [t('quote'), '> '], [t('divider'), '---'], [t('insertDate'), isoDate()],
     ];
     for (const [label, value, cursor] of templates) {
-      const item = document.createElement('button');
-      item.type = 'button';
+      const item = editorButton(undefined, label);
       item.tabIndex = -1;
       item.id = 'jot-slash-' + menu.children.length;
       item.setAttribute('role', 'option');
-      item.textContent = label;
       item.onmousedown = event => event.preventDefault();
       item.onclick = () => {
         const selection = editor.getSelection();
@@ -84,8 +85,8 @@ export function bindSlash(input: HTMLTextAreaElement, editor: MarkdownEditor, i1
     input.setAttribute('aria-controls', menu.id);
     menu.hidden = false;
     highlight(0);
-  }, { signal });
-  input.addEventListener('keydown', event => {
+  });
+  on(input, 'keydown', event => {
     if (menu.hidden) return;
     if (!enabled() || event.isComposing || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) { close(); return; }
     const n = menu.children.length;
@@ -98,7 +99,7 @@ export function bindSlash(input: HTMLTextAreaElement, editor: MarkdownEditor, i1
     }
     event.preventDefault();
     event.stopImmediatePropagation();
-  }, { capture: true, signal });
-  for (const type of ['compositionstart', 'blur', 'pointerdown']) input.addEventListener(type, close, { signal });
+  }, true);
+  for (const type of ['compositionstart', 'blur', 'pointerdown'] as const) on(input, type, close);
   return close;
 }

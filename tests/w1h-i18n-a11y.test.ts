@@ -25,11 +25,15 @@ describe('translation catalogs', () => {
       { query: '?raw', import: 'default', eager: true });
     const used = new Set<string>();
     for (const source of Object.values(modules)) {
-      // Direct and conditional lookup arguments, and declarative settings labels.
+      // Direct and conditional lookup arguments, declarative settings labels, and static tuple tables.
       for (const [, argument] of source.matchAll(/\b(?:t|commandText)\(([^(),]+)[,)]/g)) {
         for (const [, key] of argument.matchAll(/'([\w.]+)'/g)) used.add(key);
       }
       for (const [, key] of source.matchAll(/data-label="([\w.]+)"/g)) used.add(key);
+      for (const [, key] of source.matchAll(/\['(?:note|app)\.\w+',\s*'([\w.]+)'/g)) used.add(key);
+      if (source.includes('shortcut-sheet')) {
+        for (const [, key] of source.matchAll(/\['([a-z][A-Za-z0-9]+)',\s*(?:\[|'|info\?)/g)) used.add(key);
+      }
       // Shortcut recorder builds its two validation messages from the reason discriminant.
       if (source.includes('t(`shortcut.${result.reason}`)')) {
         for (const [, reason] of source.matchAll(/status: 'invalid', reason: '(\w+)'/g)) used.add('shortcut.' + reason);

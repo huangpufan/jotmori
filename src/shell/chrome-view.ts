@@ -1,52 +1,62 @@
+import type { NoticeAction } from './note-actions';
 import { icon } from '../icons';
-import type { I18n, LocaleSetting, MessageKey } from '../i18n';
+import type { I18n, LocaleSetting } from '../i18n';
 import type { NoteSession } from '../session';
 import { applyEditorFontSize, clampFontSize, DEFAULT_FONT_SIZE } from '../settings/font-zoom';
 import { selectionCodePoints } from '../text-metrics';
-import { $, plainTitle } from '../ui/dom';
+import { $, btn, on, plainTitle } from '../ui/dom';
 
-const button = (id: string, label: string, glyph: string) =>
-  `<button id="${id}" class="icon-button" type="button" aria-label="${label}" title="${label}">${icon(glyph)}</button>`;
+const button = (id: string, glyph: string) =>
+  `<button id="${id}" class="icon-button" type="button">${icon(glyph)}</button>`;
+
+const menuItems = (t: I18n['t']): [string, string, string, string?][] => [
+  ['undo', 'undo', t('undo'), 'Ctrl+Z'], ['redo', 'redo', t('redo'), 'Ctrl+Y'],
+  ['find', 'find', t('find'), 'Ctrl+F'], ['commands', 'command', t('commandPalette'), 'Ctrl+Shift+P'],
+  ['shortcuts', 'command', t('shortcuts'), 'F1'],
+  ['history', 'history', t('history')], ['export-markdown', 'download', t('exportMarkdown')],
+  ['trash', 'trash', t('trash')], ['settings', 'settings', t('settings')],
+  ['delete', 'trash', t('deleteNote')], ['quit', 'exit', t('quit')],
+];
+
+const localeBindings = (t: I18n['t']): [string, string?, string?, string?][] => [
+  ['.note-window', , , t('brandName')], ['#notes', , , t('switchNote')], ['#count button', , t('noteStats')],
+  ['#new', , t('newNote'), '='], ['#more', , t('more'), '='], ['#hide', , t('hide'), '='],
+  ['#dismiss', , t('dismissNotice'), '='], ['#panel-close', , t('backToNote'), '='],
+  ['#editor', , , t('noteBody')], ['#menu', , , t('more')], ['#boot-retry', t('retry')], ['#boot-quit', t('quit')],
+];
 
 export class ChromeView {
   private fontSize = DEFAULT_FONT_SIZE;
 
   constructor(readonly i18n: I18n) {
     const t = this.i18n.t;
-    const brand = this.brandName();
-    $('#app').innerHTML = `<main class="note-window" aria-label="${brand}">
+    $('#app').innerHTML = `<main class="note-window">
       <header class="toolbar">
-        <button id="notes" class="note-switch" aria-label="${t('switchNote')}" title="${t('switchNote')} · Ctrl+P" aria-haspopup="dialog">${icon('note')}<span id="note-title">${t('appName')}</span>${icon('down')}</button>
+        <button id="notes" class="note-switch" aria-haspopup="dialog">${icon('note')}<span id="note-title">${t('appName')}</span>${icon('down')}</button>
         <div id="drag" class="drag-space" aria-hidden="true"></div>
-        ${button('star', t('star'), 'star')}${button('new', t('newNote'), 'plus')}${button('pin', t('pin'), 'pin')}${button('more', t('more'), 'more')}${button('hide', t('hide'), 'close')}
+        ${button('star', 'star')}${button('new', 'plus')}${button('pin', 'pin')}${button('more', 'more')}${button('hide', 'close')}
       </header>
-      <div id="notice" class="notice" role="alert" hidden><span id="notice-text"></span>${button('dismiss', t('dismissNotice'), 'close')}</div>
-      <section class="writing"><textarea id="editor" aria-label="${t('noteBody')}" placeholder="${t('editorPlaceholder')}" spellcheck="false" autocomplete="off" autocapitalize="off" disabled></textarea>
-        <div id="loading" class="loading"><span>${t('openingNote')}</span><div class="loading-actions"><button id="boot-retry" hidden>${t('retry')}</button><button id="boot-quit" hidden>${t('quit')}</button></div></div>
+      <div id="notice" class="notice" role="alert" hidden><span id="notice-text"></span>${button('dismiss', 'close')}</div>
+      <section class="writing"><textarea id="editor" spellcheck="false" autocomplete="off" autocapitalize="off" disabled></textarea>
+        <div id="loading" class="loading"><span></span><div class="loading-actions"><button id="boot-retry" hidden></button><button id="boot-quit" hidden></button></div></div>
       </section>
       <footer class="statusbar">
         <button id="save-status" data-save-state="pending" aria-live="polite" title="${t('saveStatus')}"><span class="status-dot"></span><span id="save-label">${t('opening')}</span></button>
         <div class="statusbar-right">
           <button id="mode-toggle" class="mode-pill" type="button" title="${t('toggleModeTitle')}">${t('modeSource')}</button>
           <span id="zoom-indicator" class="zoom-pill" hidden></span>
-          <span id="count"><button type="button" title="${t('noteStats')}">${t('appName')}</button></span>
+          <span id="count"><button type="button">${t('appName')}</button></span>
         </div>
       </footer>
-      <dialog role="menu" id="menu" class="more-menu" aria-label="${t('more')}">
-        <button role="menuitem" id="undo">${icon('undo')}<span class="menu-label">${t('undo')}</span><span class="menu-key">Ctrl+Z</span></button>
-        <button role="menuitem" id="redo">${icon('redo')}<span class="menu-label">${t('redo')}</span><span class="menu-key">Ctrl+Y</span></button>
-        <button role="menuitem" id="find">${icon('find')}<span class="menu-label">${t('find')}</span><span class="menu-key">Ctrl+F</span></button>
-        <button role="menuitem" id="commands">${icon('command')}<span class="menu-label">${t('commandPalette')}</span><span class="menu-key">Ctrl+Shift+P</span></button><hr/>
-        <button role="menuitem" id="history">${icon('history')}<span class="menu-label">${t('history')}</span></button>
-        <button role="menuitem" id="export-markdown">${icon('download')}<span class="menu-label">${t('exportMarkdown')}</span></button>
-        <button role="menuitem" id="trash">${icon('trash')}<span class="menu-label">${t('trash')}</span></button>
-        <button role="menuitem" id="settings">${icon('settings')}<span class="menu-label">${t('settings')}</span></button><hr/>
-        <button role="menuitem" id="delete" class="danger">${icon('trash')}<span class="menu-label">${t('deleteNote')}</span></button>
-        <button role="menuitem" id="quit">${icon('exit')}<span class="menu-label">${t('quit')}</span></button>
+      <dialog role="menu" id="menu" class="more-menu">
+        ${menuItems(t).map(([id, glyph, , shortcut]) =>
+          `<button role="menuitem" id="${id}"${id === 'delete' ? ' class="danger"' : ''}>${icon(glyph)}<span class="menu-label"></span>${shortcut ? `<span class="menu-key">${shortcut}</span>` : ''}</button>${id === 'shortcuts' || id === 'settings' ? '<hr/>' : ''}`,
+        ).join('')}
       </dialog>
-      <dialog id="panel" class="panel" aria-labelledby="panel-title"><header class="panel-header"><h1 id="panel-title"></h1>${button('panel-close', t('backToNote'), 'close')}</header><p id="panel-notice" class="notice" role="alert" hidden></p><div id="panel-body"></div></dialog>
+      <dialog id="panel" class="panel" aria-labelledby="panel-title"><header class="panel-header"><h1 id="panel-title"></h1>${button('panel-close', 'close')}</header><p id="panel-notice" class="notice" role="alert" hidden></p><div id="panel-body"></div></dialog>
       <input id="import-file-input" type="file" accept=".md,.txt,text/markdown,text/plain" multiple hidden/>
     </main>`;
+    this.localize(false, false);
     const more = $('#more');
     const menu = $<HTMLDialogElement>('#menu');
     more.setAttribute('aria-controls', 'menu');
@@ -56,7 +66,7 @@ export class ChromeView {
       more.setAttribute('aria-expanded', String(menu.open));
     });
     observer?.observe(menu, { attributes: true, attributeFilter: ['open'] });
-    menu.addEventListener('keydown', event => {
+    on(menu, 'keydown', event => {
       if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
       const items = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:enabled')];
       if (!items.length) return;
@@ -72,46 +82,32 @@ export class ChromeView {
     return this.i18n.t('brandName');
   }
 
-  applyLocale(setting: LocaleSetting, pinned: boolean, starred: boolean) {
-    this.i18n.setSetting(setting);
-    const locale = this.i18n.getLocale();
-    document.documentElement.lang = locale;
-    document.querySelector<HTMLElement>('.note-window')?.setAttribute('aria-label', this.brandName());
-
+  private localize(pinned: boolean, starred: boolean) {
     const t = this.i18n.t;
-    $('#notes').setAttribute('aria-label', t('switchNote'));
-    $('#count button').title = t('noteStats');
-    $('#notes').title = `${t('switchNote')} · Ctrl+P`;
-    $('#new').setAttribute('aria-label', t('newNote')); $('#new').title = t('newNote');
-    $('#more').setAttribute('aria-label', t('more')); $('#more').title = t('more');
-    $('#hide').setAttribute('aria-label', t('hide')); $('#hide').title = t('hide');
-    $('#dismiss').setAttribute('aria-label', t('dismissNotice')); $('#dismiss').title = t('dismissNotice');
-    $('#panel-close').setAttribute('aria-label', t('backToNote')); $('#panel-close').title = t('backToNote');
-    $<HTMLTextAreaElement>('#editor').setAttribute('aria-label', t('noteBody'));
-    $<HTMLTextAreaElement>('#editor').placeholder = t('editorPlaceholder');
-    $('#menu').setAttribute('aria-label', t('more'));
-    $('#loading span').textContent = $('#boot-retry').hidden ? t('openingNote') : t('bootFailed');
-    this.applyFontSize(this.fontSize);
-    $('#boot-retry').textContent = t('retry');
-    $('#boot-quit').textContent = t('quit');
-    const menuLabels: [string, MessageKey][] = [
-      ['#undo .menu-label', 'undo'],
-      ['#redo .menu-label', 'redo'],
-      ['#find .menu-label', 'find'],
-      ['#commands .menu-label', 'commandPalette'],
-      ['#history .menu-label', 'history'],
-      ['#export-markdown .menu-label', 'exportMarkdown'],
-      ['#trash .menu-label', 'trash'],
-      ['#settings .menu-label', 'settings'],
-      ['#delete .menu-label', 'deleteNote'],
-      ['#quit .menu-label', 'quit'],
-    ];
-    for (const [sel, key] of menuLabels) {
-      const el = document.querySelector(sel);
-      if (el) el.textContent = t(key);
+    for (const [selector, text, title, aria] of localeBindings(t)) {
+      const node = $(selector);
+      if (!node) continue;
+      if (text) node.textContent = text;
+      if (title) node.title = title;
+      if (aria) node.setAttribute('aria-label', aria === '=' ? title! : aria);
     }
+    for (const [id, , label] of menuItems(t)) {
+      const item = document.querySelector('#' + id + ' .menu-label');
+      if (item) item.textContent = label;
+    }
+    $('#notes').title = `${t('switchNote')} · Ctrl+P`;
+    $<HTMLTextAreaElement>('#editor').placeholder = t('editorPlaceholder');
+    const loading = $('#boot-retry').hidden;
+    $('#loading span').textContent = t(loading ? 'openingNote' : 'bootFailed');
     this.updatePin(pinned);
     this.updateStar(starred);
+  }
+
+  applyLocale(setting: LocaleSetting, pinned: boolean, starred: boolean) {
+    this.i18n.setSetting(setting);
+    document.documentElement.lang = this.i18n.getLocale();
+    this.localize(pinned, starred);
+    this.applyFontSize(this.fontSize);
   }
 
   applyFontSize(size: number) {
@@ -156,23 +152,33 @@ export class ChromeView {
     ($('#redo') as HTMLButtonElement).disabled = !current?.history.canRedo;
   }
 
-  notice(message: string) {
+  notice(message: string, action?: NoticeAction) {
     const text = message.replace(/^(Error: )+/, '');
-    if ($<HTMLDialogElement>('#panel').open) { $('#panel-notice').textContent = text; $('#panel-notice').hidden = false; }
-    else { $('#notice-text').textContent = text; $('#notice').hidden = false; }
+    const panel = $<HTMLDialogElement>('#panel').open;
+    const content = $(panel ? '#panel-notice' : '#notice-text');
+    content.textContent = text;
+    $(panel ? '#panel-notice' : '#notice').hidden = false;
+    if (action) {
+      const control = btn(action.label, {
+        className: 'secondary',
+        onclick: () => Promise.resolve().then(() => action.run()).catch(error => this.notice(String(error))),
+      });
+      content.append(' ', control);
+    }
   }
 
   updatePin(pinned: boolean) {
-    const label = this.i18n.t(pinned ? 'unpin' : 'pin');
-    $('#pin').setAttribute('aria-pressed', String(pinned));
-    $('#pin').title = label;
-    $('#pin').setAttribute('aria-label', label);
+    this.updateToggle('#pin', pinned, this.i18n.t(pinned ? 'unpin' : 'pin'));
   }
 
   updateStar(starred: boolean) {
-    const label = this.i18n.t(starred ? 'unstar' : 'star');
-    $('#star').setAttribute('aria-pressed', String(starred));
-    $('#star').title = label;
-    $('#star').setAttribute('aria-label', label);
+    this.updateToggle('#star', starred, this.i18n.t(starred ? 'unstar' : 'star'));
+  }
+
+  private updateToggle(selector: string, pressed: boolean, label: string) {
+    const control = $(selector);
+    control.title = label;
+    control.setAttribute('aria-pressed', String(pressed));
+    control.setAttribute('aria-label', control.title);
   }
 }

@@ -1,4 +1,9 @@
 export const zhCN = {
+  shortcuts: '快捷键一览',
+  recallGroup: '呼出与窗口',
+  writingGroup: '写作与 Markdown',
+  navGroup: '导航与搜索',
+  viewGroup: '恢复与视图',
   noteStats: "便签统计",
   cjk: "中日韩文字",
   words: "拉丁词数",
@@ -31,6 +36,13 @@ export const zhCN = {
   createLinkedNote: '新建便签「{title}」',
   unfinishedTasks: '未完成任务',
   sortRecent: '最近更新（星标优先）',
+  conflictRecovered: '本地草稿已保留为副本，当前便签已载入最新正文。',
+  openRecoveredCopy: '打开保留副本',
+  reviewRestore: '当前正文已更新，请查看新差异后再次确认恢复。',
+  copyPath: '复制路径',
+  includeTrash: '包含回收站便签',
+  previousNote: '切换到上一篇便签',
+  allTags: '全部标签 (+{count})',
   sortTitle: '标题 A–Z',
   openNote: '打开便签',
   // Window and editor
@@ -289,4 +301,7 @@ export const zhCN = {
   editBlankLine: '编辑空行',
   editParagraph: '编辑此段',
   appendText: '在文末输入',
+  copyMarkdown: '复制 Markdown 源码',
+  alignTable: '切换表格列对齐',
+  evalMath: '计算算式',
 } as const;

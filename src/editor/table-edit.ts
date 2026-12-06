@@ -55,7 +55,7 @@ export function deleteTableRow(text: string, point: number, headerPoint = 0) {
   return splice(text, start - previous.length, end, '', 'deleteContent');
 }
 
-export function toggleAlignment(text: string, delimiterPoint: number, column: number) {
+export function toggleAlignment(text: string, delimiterPoint: number, column: number, centerFirst = false) {
   const start = lineStart(text, delimiterPoint), end = lineEnd(text, delimiterPoint);
   const row = text.slice(start, end);
   const prefix = row.match(/^[ \t]*(?:>[ \t]*)*/)![0].length;
@@ -66,6 +66,7 @@ export function toggleAlignment(text: string, delimiterPoint: number, column: nu
   if (!alignment) return null;
   const [, pad, left, dashes, right] = alignment;
   const at = start + prefix + cell.index + pad.length;
-  const next = left ? (right ? dashes + ':' : ':' + dashes + ':') : (right ? dashes : ':' + dashes);
+  const order = centerFirst ? ['-', ':-:', '-:', ':-'] : ['-', ':-', ':-:', '-:'];
+  const next = order[(order.indexOf(left + '-' + right) + 1) % order.length].replace('-', dashes);
   return splice(text, at, at + left.length + dashes.length + right.length, next, 'insertReplacementText');
 }

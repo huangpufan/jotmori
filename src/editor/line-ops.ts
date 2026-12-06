@@ -1,5 +1,5 @@
 import type { Selection } from '../history';
-import { exceedsPreviewBudget } from './safe-marked';
+import { exceedsPreviewBudget, safeMarkedLexer } from './safe-marked';
 import type { EditorCommand } from './types';
 
 export function lineStart(text: string, position: number) {
@@ -36,21 +36,42 @@ const indent = (s: string) => {
   return col;
 };
 
+// Peel only the enclosing quote and indent. The list parser then decides
+// whether lazy text, nested blocks and internal blank lines belong to the item.
+function listContext(line: string) {
+  const quote = line.match(/^(?:[ \t]*>[ \t]?)+/)?.[0] ?? '';
+  const marker = listMarker.exec(line.slice(quote.length));
+  return marker && { quotes: quote.split('>').length - 1, depth: indent(marker[1]) };
+}
+
 function subtreeEnd(text: string, from: number) {
-  let end = lineEnd(text, from);
-  const line = text.slice(from, end);
-  if (!listMarker.test(line)) return end;
-  const depth = indent(line);
-  let scan = end;
-  while (scan < text.length) {
-    const start = scan + lineEnding(text, scan).length;
-    scan = lineEnd(text, start);
-    const next = text.slice(start, scan);
-    if (!next.trim()) continue;
-    if (indent(next) <= depth) break;
-    end = scan;
+  const firstEnd = lineEnd(text, from);
+  const context = listContext(text.slice(from, firstEnd));
+  if (!context || firstEnd === text.length) return firstEnd;
+  const lines: string[] = [], ends: number[] = [];
+  for (let at = from; at < text.length;) {
+    const end = lineEnd(text, at);
+    let line = text.slice(at, end);
+    let quotes = 0;
+    while (quotes < context.quotes) {
+      const prefix = /^[ \t]*>[ \t]?/.exec(line);
+      if (!prefix) break;
+      line = line.slice(prefix[0].length);
+      quotes++;
+    }
+    if (quotes < context.quotes && (!line.trim() || listMarker.test(line))) break;
+    const depth = indent(line);
+    if (lines.length && listMarker.test(line) && depth <= context.depth) break;
+    let column = 0, i = 0;
+    while (column < Math.min(context.depth, depth)) column += line[i++] === '\t' ? 4 - column % 4 : 1;
+    lines.push(line.slice(i));
+    ends.push(end);
+    at = end + lineEnding(text, end).length;
   }
-  return end;
+  const token = safeMarkedLexer(lines.join('\n'))?.[0];
+  if (token?.type !== 'list') return firstEnd;
+  const raw = token.items[0].raw.replace(/(?:\n[ \t]*)+$/, '');
+  return ends[raw.split('\n').length - 1] ?? firstEnd;
 }
 
 function previousLine(text: string, from: number) {
@@ -83,29 +104,32 @@ export function lineCommand(text: string, selection: Selection, action: LineActi
       leftEnd = prev.end;
       // Include the preceding sibling's descendants. Loose list separators
       // stay between siblings, including their original mixed line endings.
-      if (listMarker.test(line)) {
-        const depth = indent(line);
-        let candidate = left;
-        while (candidate) {
-          const prior = text.slice(candidate, lineEnd(text, candidate));
-          if (prior.trim() && indent(prior) <= depth) break;
-          candidate = previousLine(text, candidate).start;
-        }
-        const prior = text.slice(candidate, lineEnd(text, candidate));
-        if (listMarker.test(prior) && indent(prior) === depth) {
-          left = candidate;
-          leftEnd = subtreeEnd(text, left);
+      const context = listContext(line);
+      if (context) {
+        for (let candidate = left;; candidate = previousLine(text, candidate).start) {
+          const prior = listContext(text.slice(candidate, lineEnd(text, candidate)));
+          if (prior && prior.quotes === context.quotes && prior.depth <= context.depth) {
+            const end = subtreeEnd(text, candidate);
+            if (prior.depth === context.depth && end <= from && /^[\s>]*$/.test(text.slice(end, from))) {
+              left = candidate;
+              leftEnd = end;
+            }
+            break;
+          }
+          if (!candidate) break;
         }
       }
     } else {
       if (end === text.length) return null;
       right = end + lineEnding(text, end).length;
-      if (listMarker.test(line)) {
+      const context = listContext(line);
+      if (context) {
         let candidate = right;
         while (candidate < text.length) {
           const to = lineEnd(text, candidate), next = text.slice(candidate, to);
-          if (next.trim()) {
-            if (listMarker.test(next) && indent(next) === indent(line)) right = candidate;
+          if (!/^[\s>]*$/.test(next)) {
+            const sibling = listContext(next);
+            if (sibling?.quotes === context.quotes && sibling.depth === context.depth) right = candidate;
             break;
           }
           candidate = to + lineEnding(text, to).length;

@@ -47,18 +47,19 @@ export function validRange(start: number, end: number, length: number) {
 export function revealRange(start: number, end: number, mode: EditMode, view: FindView) {
   if (view.composing || !validRange(start, end, view.text.length)) return;
   const selection: Selection = { start, end, direction: 'forward' };
-  const takeFocus = view.preview.contains(document.activeElement);
+  const { preview, find, input, bridge } = view;
+  const takeFocus = preview.contains(document.activeElement);
   if (mode === 'reading') {
     if (view.mode !== 'reading') view.render();
     view.setSelection(selection);
     const range = view.highlights.active;
-    const match = view.find.matches[view.find.index];
+    const match = find.matches[find.index];
     if (range && match?.start === start && match.end === end) {
-      const box = range.getBoundingClientRect(), viewport = view.preview.getBoundingClientRect();
-      if (box.top < viewport.top || box.bottom > viewport.bottom) view.preview.scrollTop += box.top - viewport.top - viewport.height / 2;
+      const box = range.getBoundingClientRect(), viewport = preview.getBoundingClientRect();
+      if (box.top < viewport.top || box.bottom > viewport.bottom) preview.scrollTop += box.top - viewport.top - viewport.height / 2;
       return;
     }
-    const from = view.bridge.renderedPoint(start), to = view.bridge.renderedPoint(end);
+    const from = bridge.renderedPoint(start), to = bridge.renderedPoint(end);
     if (from && to && (from.node !== to.node || from.offset !== to.offset || start === end)) {
       if (takeFocus) window.getSelection()?.setBaseAndExtent(from.node, from.offset, to.node, to.offset);
       const owner = from.node instanceof Element ? from.node : from.node.parentElement;
@@ -74,10 +75,10 @@ export function revealRange(start: number, end: number, mode: EditMode, view: Fi
     if (view.mode !== 'reading') view.render();
     view.resumeAt(selection, takeFocus);
   } else view.showSource(view.text, selection);
-  view.input.scrollIntoView({ block: 'nearest' });
-  view.caret.revealClickedCaret(view.preview.getBoundingClientRect().top + view.preview.clientHeight / 2);
-  if (takeFocus) view.input.focus({ preventScroll: true });
-  if (view.find.query) paintMatches(view, view.find.matches, view.find.index);
+  input.scrollIntoView({ block: 'nearest' });
+  view.caret.revealClickedCaret(preview.getBoundingClientRect().top + preview.clientHeight / 2);
+  if (takeFocus) input.focus({ preventScroll: true });
+  if (find.query) paintMatches(view, find.matches, find.index);
 }
 
 export function paintMatches(view: PaintView, matches: FindMatch[], active: number) {

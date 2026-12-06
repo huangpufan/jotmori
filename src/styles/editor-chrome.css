@@ -7,13 +7,6 @@
   padding: 12px 40px 12px 14px;
 }
 
-@media (hover: hover) {
-  .code-copy { opacity: .75; }
-  .markdown-block:hover .code-copy,
-  .markdown-block:focus-within .code-copy,
-  .code-copy.copied { opacity: 1; }
-}
-
 .markdown-document ::highlight(jot-find-match) { background: var(--find-match); color: var(--find-text); }
 .markdown-document ::highlight(jot-find-current) { background: var(--find-current); color: var(--find-text); }
 .writing .jot-find-overlay i { background: color-mix(in srgb, var(--find-match) 45%, transparent); }
@@ -66,3 +59,7 @@
 
 /* The expanded action menu must remain reachable at the minimum window height. */
 .more-menu { max-height: calc(100dvh - 60px); overflow-y: auto; }
+
+#star[aria-pressed="true"] svg { fill: currentColor; }
+.find-options button[aria-pressed="true"] { color: var(--blue-text); }
+pre > .code-language, .code-copy[data-lang]::before { font-family: var(--mono); }

@@ -1,7 +1,7 @@
 import { createI18n, reasonLabel, type ResolvedLocale } from '../i18n';
 import type { Selection } from '../history';
 import { checkpointOrSaveSelection, type NoteActions } from '../shell/note-actions';
-import { $, plainTitle } from '../ui/dom';
+import { $, btn, el, plainTitle } from '../ui/dom';
 import type { ModalHost } from '../ui/modal-host';
 import { collapseDiffHunks, computeInlineWordDiff, computeLineDiff, type DiffLine } from '../diff';
 import type { Note, Request, Version } from '../types';
@@ -20,33 +20,21 @@ export interface HistoryPanelOptions {
 
 type Baseline = Pick<Note, 'id' | 'revision' | 'content'>;
 
-function button(text: string, action: () => void): HTMLButtonElement {
-  const el = document.createElement('button');
-  el.type = 'button';
-  el.textContent = text;
-  el.onclick = action;
-  return el;
-}
-
 function diffRow(line: DiffLine, parts?: ReturnType<typeof computeInlineWordDiff>) {
-  const row = document.createElement('span');
-  row.className = `diff-line ${line.kind}`;
+  const row = el('span', { className: `diff-line ${line.kind}` });
   for (const number of [line.oldLine, line.newLine]) {
-    const cell = document.createElement('span');
-    cell.className = 'diff-number';
-    cell.textContent = number?.toString() ?? '';
+    const cell = el('span', { className: 'diff-number', textContent: number?.toString() ?? '' });
     row.append(cell);
   }
-  const sign = document.createElement('span');
-  sign.className = 'diff-sign';
-  sign.textContent = line.kind === 'insert' ? '+' : line.kind === 'delete' ? '-' : ' ';
-  const code = document.createElement('span');
-  code.className = 'diff-text history-hit-snippet';
+  const sign = el('span', {
+    className: 'diff-sign',
+    textContent: line.kind === 'insert' ? '+' : line.kind === 'delete' ? '-' : ' ',
+  });
+  const code = el('span', { className: 'diff-text history-hit-snippet' });
   if (parts?.length) {
     for (const part of parts) {
       if (part.kind !== 'equal' && part.kind !== line.kind) continue;
-      const span = document.createElement(part.kind === 'equal' ? 'span' : 'mark');
-      span.textContent = part.text;
+      const span = el(part.kind === 'equal' ? 'span' : 'mark', { textContent: part.text });
       code.append(span);
     }
   } else code.textContent = line.text;
@@ -60,15 +48,15 @@ function renderDiffLines(lines: DiffLine[], locale: ResolvedLocale) {
   for (let i = 0; i < hunks.length; i++) {
     const hunk = hunks[i];
     if (hunk.kind === 'fold') {
-      const fold = document.createElement('span');
+      const fold = el('span');
       const count = hunk.lines.length;
       const label = locale === 'en-US'
         ? `Show ${count} unchanged ${count === 1 ? 'line' : 'lines'}` : `展开 ${count} 行未更改的内容`;
-      fold.append(button(label, () => {
-        const expanded = document.createDocumentFragment();
-        for (const line of hunk.lines) expanded.append(diffRow(line));
-        fold.replaceChildren(expanded);
-      }));
+      fold.append(btn(label, { onclick: () => {
+        const hadFocus = document.activeElement && document.activeElement === fold.firstElementChild;
+        fold.replaceChildren(...hunk.lines.map(line => diffRow(line)));
+        if (hadFocus) { fold.tabIndex = -1; fold.focus({ preventScroll: true }); }
+      } }));
       fragment.append(fold);
       continue;
     }
@@ -116,31 +104,25 @@ export class HistoryPanelController {
   }
 
   async open({ id, content, revision }: Baseline): Promise<void> {
+    const { options } = this;
     this.preview.cancel();
     const generation = ++this.generation;
     const active = () => generation === this.generation;
-    const locale = this.options.locale ?? 'zh-CN';
+    const locale = options.locale ?? 'zh-CN';
     const { t } = createI18n(locale);
-    const list = document.createElement('div');
-    list.className = 'version-list';
-    list.setAttribute('aria-label', t('historicalVersions'));
-    const status = document.createElement('p');
-    status.setAttribute('role', 'status');
-    status.textContent = t('loadingVersions');
-    const view = document.createElement('pre');
-    view.setAttribute('aria-label', t('versionPreview'));
-    view.className = 'version-preview';
-    const actions = document.createElement('div');
-    actions.className = 'panel-actions';
+    const list = el('div', { className: 'version-list', 'aria-label': t('historicalVersions') });
+    const status = el('p', { role: 'status', textContent: t('loadingVersions') });
+    const view = el('pre', { 'aria-label': t('versionPreview'), className: 'version-preview' });
+    const actions = el('div', { className: 'panel-actions' });
 
     let selected: Version | undefined;
     let mode: 'diff' | 'raw' = 'diff';
     let busy = false;
-    const diff = button(t('diffTab'), () => { mode = 'diff'; render(); });
-    const raw = button(t('rawTab'), () => { mode = 'raw'; render(); });
-    const copy = button(t('copyVersionText'), () => void act('copy'));
-    const restore = button(t('restoreToCurrent'), () => void act('current'));
-    const create = button(t('restoreAsNew'), () => void act('new'));
+    const diff = btn(t('diffTab'), { onclick: () => { mode = 'diff'; render(); } });
+    const raw = btn(t('rawTab'), { onclick: () => { mode = 'raw'; render(); } });
+    const copy = btn(t('copyVersionText'), { onclick: () => void act('copy') });
+    const restore = btn(t('restoreToCurrent'), { onclick: () => void act('current') });
+    const create = btn(t('restoreAsNew'), { onclick: () => void act('new') });
     actions.append(diff, raw, copy, restore, create);
     this.root.replaceChildren(list, status, view, actions);
 
@@ -175,17 +157,17 @@ export class HistoryPanelController {
       controls();
       try {
         if (action === 'copy') {
-          if (this.options.copyText) await this.options.copyText(selected.content);
+          if (options.copyText) await options.copyText(selected.content);
           else await navigator.clipboard.writeText(selected.content);
           if (active()) status.textContent = t('copiedVersion');
         } else {
           const version_id = selected.id;
-          const note = await this.options.data<Note>(action === 'current'
+          const note = await options.data<Note>(action === 'current'
             ? { type: 'restore_version', id, version_id, expected_revision: revision }
             : { type: 'restore_version_as_new_note', id, version_id });
           // Retire the action before handing a committed mutation back to the editor.
           selected = undefined;
-          await this.options.onRestored(note, action);
+          await options.onRestored(note, action);
           if (active()) this.close();
         }
       } catch (error) {
@@ -201,21 +183,29 @@ export class HistoryPanelController {
       selected = undefined;
       view.replaceChildren();
       controls();
-      for (const el of list.querySelectorAll('button')) el.setAttribute('aria-pressed', String(el === row));
+      for (const el of list.querySelectorAll('button')) {
+        el.setAttribute('aria-pressed', 'false');
+        el.setAttribute('aria-busy', String(el === row));
+      }
       status.textContent = t('loadingVersion');
-      await this.preview.load(request => this.options.data(request), id, versionId, version => {
+      await this.preview.load(request => options.data(request), id, versionId, version => {
         selected = version;
+        row.setAttribute('aria-busy', 'false');
+        row.setAttribute('aria-pressed', 'true');
         render();
-      }, error => { status.textContent = String(error); });
+      }, error => {
+        row.setAttribute('aria-busy', 'false');
+        status.textContent = String(error);
+      });
     };
 
     controls();
     try {
-      const versions = await this.options.data<Version[]>({ type: 'list_versions', id });
+      const versions = await options.data<Version[]>({ type: 'list_versions', id });
       if (!active()) return;
       for (const version of versions) {
         const date = new Date(version.created_at).toLocaleString(locale);
-        const row = button(`${date} · ${version.content.split('\n', 1)[0] || t('untitled')}`, () => void select(version.id, row));
+        const row = btn(`${date} · ${plainTitle(version.content, t('untitled'))}`, { onclick: () => void select(version.id, row) });
         row.className = 'version-row';
         row.setAttribute('aria-pressed', 'false');
         list.append(row);
@@ -230,18 +220,19 @@ export class HistoryPanelController {
 export class HistoryPanel {
   private preview = new VersionPreview();
   selectedVersion?: Version;
-  private historyBaseline?: { content: string; revision: number };
+  private historyBaseline?: Baseline;
   private historyDiffMode = false;
 
   constructor(private actions: NoteActions, private host: ModalHost,
     private updateEditor: (content: string, selection: Selection) => void) {}
 
   async openHistory() {
-    const t = this.actions.i18n.t;
-    await this.actions.perform(async () => {
-      await this.actions.current!.checkpoint('history');
-      const versions = await this.actions.bridge.data<Version[]>({ type: 'list_versions', id: this.actions.current!.note.id });
-      this.host.openPanel(
+    const { actions, host } = this;
+    const t = actions.i18n.t;
+    await actions.perform(async () => {
+      await actions.current!.checkpoint('history');
+      const versions = await actions.bridge.data<Version[]>({ type: 'list_versions', id: actions.current!.note.id });
+      host.openPanel(
         'history',
         t('historyTitle'),
         `<p class="panel-caption">${t('historyCaption')}</p>
@@ -252,22 +243,20 @@ export class HistoryPanel {
         <div class="panel-actions"><span id="version-date"></span><div class="history-action-group"><button id="copy-version" class="secondary" type="button" disabled>${t('copyVersion')}</button><button id="restore-version-new" class="secondary" type="button" disabled><span id="restore-as-new">${t('restoreAsNew')}</span></button><button id="restore-version" class="primary" type="button" disabled><span id="restore">${t('restoreVersion')}</span></button></div></div>`,
       );
       this.selectedVersion = undefined;
-      this.historyBaseline = { content: this.actions.current!.note.content, revision: this.actions.current!.note.revision };
+      this.historyBaseline = { ...actions.current!.note };
       this.historyDiffMode = false;
-      this.host.onPanelClose(() => {
+      host.onPanelClose(() => {
         this.preview.cancel();
         this.selectedVersion = undefined;
         this.historyBaseline = undefined;
       });
       const list = $('#version-list');
       for (const ver of versions) {
-        const row = document.createElement('button');
-        row.className = 'version-row';
-        row.setAttribute('aria-pressed', 'false');
-        const heading = document.createElement('strong');
-        heading.textContent = this.actions.i18n.formatDate(ver.created_at);
-        const caption = document.createElement('span');
-        caption.textContent = `${reasonLabel(t, ver.reason)} · ${plainTitle(ver.content, t('untitled'))}`;
+        const row = el('button', { className: 'version-row', 'aria-pressed': 'false' });
+        const heading = el('strong', { textContent: actions.i18n.formatDate(ver.created_at) });
+        const caption = el('span', {
+          textContent: `${reasonLabel(t, ver.reason)} · ${plainTitle(ver.content, t('untitled'))}`,
+        });
         row.append(heading, caption);
         row.onclick = () => void this.previewVersion(ver.id, row);
         list.append(row);
@@ -277,8 +266,8 @@ export class HistoryPanel {
       $('#copy-version').onclick = () => {
         if (!this.selectedVersion) return;
         void navigator.clipboard.writeText(this.selectedVersion.content)
-          .then(() => this.actions.notice(t('copiedVersion')))
-          .catch(e => this.actions.notice(String(e)));
+          .then(() => actions.notice(t('copiedVersion')))
+          .catch(e => actions.notice(String(e)));
       };
       $('#restore-version-new').onclick = () => {
         if (!this.selectedVersion) return;
@@ -290,10 +279,11 @@ export class HistoryPanel {
   }
 
   private renderSelectedVersion() {
-    const rawTab = document.querySelector<HTMLButtonElement>('#history-raw-tab');
-    const diffTab = document.querySelector<HTMLButtonElement>('#history-diff-tab');
-    const preview = document.querySelector<HTMLTextAreaElement>('#version-preview');
-    const diffEl = document.querySelector<HTMLElement>('#version-diff');
+    const p = this.host.panel;
+    const rawTab = $<HTMLButtonElement>('#history-raw-tab', p);
+    const diffTab = $<HTMLButtonElement>('#history-diff-tab', p);
+    const preview = $<HTMLTextAreaElement>('#version-preview', p);
+    const diffEl = $('#version-diff', p);
     if (!rawTab || !diffTab || !preview || !diffEl) return;
     rawTab.setAttribute('aria-pressed', String(!this.historyDiffMode));
     diffTab.setAttribute('aria-pressed', String(this.historyDiffMode));
@@ -309,68 +299,90 @@ export class HistoryPanel {
     }
     const diff = computeLineDiff(this.selectedVersion.content, this.historyBaseline.content);
     if (diff.truncated) {
-      const note = document.createElement('p');
-      note.className = 'diff-fallback-note';
-      note.textContent = t('diffTruncatedFallback');
-      diffEl.append(note);
+      diffEl.append(
+        el('p', { className: 'diff-fallback-note', textContent: t('diffTruncatedFallback') }),
+        el('details', undefined,
+          el('summary', { textContent: t('diffRevision', { revision: this.historyBaseline.revision }) }),
+          el('pre', { textContent: this.historyBaseline.content })),
+      );
       preview.hidden = false;
       return;
     }
-    const fragment = document.createDocumentFragment();
-    const stats = document.createElement('p');
-    stats.className = 'diff-stats';
-    stats.textContent = `+${diff.added} / -${diff.removed}`;
-    fragment.append(stats);
-    fragment.append(renderDiffLines(diff.lines, this.actions.i18n.getLocale()));
-    diffEl.append(fragment);
+    diffEl.append(
+      el('p', { className: 'diff-stats', textContent: `+${diff.added} / -${diff.removed}` }),
+      renderDiffLines(diff.lines, this.actions.i18n.getLocale()),
+    );
   }
 
   private async previewVersion(version_id: number, row: HTMLElement) {
-    const buttons = document.querySelectorAll<HTMLButtonElement>('#restore-version, #restore-version-new, #copy-version');
+    const scope = typeof this.host.panel?.querySelectorAll === 'function' ? this.host.panel : document;
+    const buttons = scope.querySelectorAll<HTMLButtonElement>('#restore-version, #restore-version-new, #copy-version');
+    const rows = scope.querySelectorAll('.version-row');
     for (const button of buttons) button.disabled = true;
     this.selectedVersion = undefined;
+    for (const el of rows) {
+      el.setAttribute('aria-pressed', 'false');
+      el.removeAttribute('aria-busy');
+    }
+    row.setAttribute('aria-busy', 'true');
+    $('#version-date', this.host.panel).textContent = '';
     this.renderSelectedVersion();
-    await this.preview.load(this.actions.bridge.data, this.actions.current!.note.id, version_id, version => {
+    await this.preview.load(this.actions.bridge.data, this.historyBaseline!.id, version_id, version => {
+      row.removeAttribute('aria-busy');
       this.selectedVersion = version;
-      for (const el of document.querySelectorAll('.version-row')) el.setAttribute('aria-pressed', String(el === row));
-      $('#version-date').textContent = this.actions.i18n.formatDate(version.created_at);
+      for (const el of scope.querySelectorAll('.version-row')) el.setAttribute('aria-pressed', String(el === row));
+      $('#version-date', this.host.panel).textContent = this.actions.i18n.formatDate(version.created_at);
       this.renderSelectedVersion();
       for (const button of buttons) button.disabled = false;
-    }, error => this.actions.notice(String(error)));
+    }, error => {
+      row.removeAttribute('aria-busy');
+      this.actions.notice(String(error));
+    });
   }
 
   async restoreVersion() {
-    if (!this.selectedVersion) return;
+    const { actions } = this;
+    const baseline = this.historyBaseline;
+    if (!this.selectedVersion || !baseline) return;
     const ver = this.selectedVersion;
-    await this.actions.perform(async () => {
-      const session = this.actions.current!;
+    await actions.perform(async () => {
+      const session = actions.current!;
       const expectedId = session.note.id;
-      if (ver.note_id !== expectedId) return;
+      if (baseline.id !== expectedId || ver.note_id !== expectedId) return;
       await session.flush();
-      const note = await this.actions.bridge.data<Note>({
+      if (ver !== this.selectedVersion || this.historyBaseline !== baseline) return;
+      if (session.note.revision !== baseline.revision) {
+        this.historyBaseline = { ...session.note };
+        this.historyDiffMode = true;
+        this.renderSelectedVersion();
+        actions.notice(actions.i18n.t('reviewRestore'));
+        return;
+      }
+      const note = await actions.bridge.data<Note>({
         type: 'restore_version',
         id: expectedId,
         version_id: ver.id,
-        expected_revision: session.note.revision,
+        expected_revision: baseline.revision,
       });
-      if (this.actions.current?.note.id !== expectedId) {
-        this.actions.sessions.get(expectedId)?.acceptRestored(note);
+      if (actions.current?.note.id !== expectedId) {
+        actions.sessions.get(expectedId)?.acceptRestored(note);
         return;
       }
-      this.actions.current.acceptRestored(note);
-      this.updateEditor(note.content, this.actions.current.selection);
+      actions.current.acceptRestored(note);
+      this.updateEditor(note.content, actions.current.selection);
       this.host.closePanel();
-      this.actions.notice(this.actions.i18n.t('versionRestored'));
+      actions.notice(actions.i18n.t('versionRestored'));
     });
   }
 
   async restoreVersionAsNew(noteId: string, versionId: number) {
-    await this.actions.perform(async () => {
-      await checkpointOrSaveSelection(this.actions.current!, 'switch');
-      const note = await this.actions.bridge.data<Note>({ type: 'restore_version_as_new_note', id: noteId, version_id: versionId });
+    const { actions } = this;
+    await actions.perform(async () => {
+      await checkpointOrSaveSelection(actions.current!, 'switch');
+      const note = await actions.bridge.data<Note>({ type: 'restore_version_as_new_note', id: noteId, version_id: versionId });
       this.host.closePanel();
-      this.actions.activate(note);
-      this.actions.notice(this.actions.i18n.t('restoredAsNew'));
+      actions.activate(note);
+      actions.notice(actions.i18n.t('restoredAsNew'));
     });
   }
 }

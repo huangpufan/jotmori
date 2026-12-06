@@ -1,3 +1,4 @@
+import { el } from '../ui/dom';
 import { marked } from 'marked';
 import { safeMarkedLexer } from '../editor/safe-marked';
 import { sanitizeReadingFragment } from '../editor/html';
@@ -60,8 +61,13 @@ export class CommandRegistry<Extra extends string = never> {
     for (const [id, { text: entry }] of this.commands) {
       const label = entry[locale];
       const subtitle = entry[locale === 'zh' ? 'en' : 'zh'];
-      const words = normalize([label, subtitle, entry.shortcut ?? '', entry.aliases, id].join(' '));
-      if (terms.every(term => words.includes(term))) commands.push({ id, label, subtitle, shortcut: entry.shortcut });
+      const primary = normalize(label + ' ' + (entry.shortcut ?? ''));
+      const other = normalize(subtitle + ' ' + entry.aliases);
+      const words = primary + ' ' + other + ' ' + normalize(id);
+      if (terms.every(term => words.includes(term))) {
+        const explain = terms.some(term => !primary.includes(term) && other.includes(term));
+        commands.push({ id, label, subtitle: explain ? subtitle : '', shortcut: entry.shortcut });
+      }
     }
     return commands;
   }
@@ -85,6 +91,7 @@ export class CommandPalette<Extra extends string = never> {
   private locale: Locale = 'zh';
   private i18n = createI18n('zh-CN');
   private listeners = new AbortController();
+  executing = false;
   private keyboard = (event: KeyboardEvent) => {
     if (event.isComposing || !event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey ||
         event.keyCode === 229) return;
@@ -105,7 +112,8 @@ export class CommandPalette<Extra extends string = never> {
   };
 
   constructor(private root: HTMLElement, private registry: CommandRegistry<Extra>, locale: Locale = 'zh',
-    private onError?: (error: unknown) => void, private canOpen = () => true, onClose = () => {}) {
+    private onError?: (error: unknown) => void, private canOpen = () => true, onClose = () => {},
+    private onBeforeOpen?: () => void) {
     windowRegistries.set(root, registry);
     this.setLocale(locale);
     this.view = new PaletteDialog(root, this.i18n.t('commandPalette'), () => this.render(), onClose, this.i18n.t('closeFind'));
@@ -118,16 +126,18 @@ export class CommandPalette<Extra extends string = never> {
   }
 
   open(locale = this.locale) {
+    const { view } = this;
     if (!this.canOpen() || this.isOpen()) return;
+    this.onBeforeOpen?.();
     this.setLocale(locale);
     const t = this.i18n.t;
     const title = t('commandPalette');
-    this.view.dialog.querySelector('button')!.setAttribute('aria-label', t('closeFind'));
-    this.view.dialog.querySelector('h1')!.textContent = title;
-    this.view.input.placeholder = t('commandPlaceholder');
-    this.view.input.setAttribute('aria-label', title);
-    this.view.list.setAttribute('aria-label', title);
-    this.view.open('');
+    view.dialog.querySelector('button')!.setAttribute('aria-label', t('closeFind'));
+    view.dialog.querySelector('h1')!.textContent = title;
+    view.input.placeholder = t('commandPlaceholder');
+    view.input.setAttribute('aria-label', title);
+    view.list.setAttribute('aria-label', title);
+    view.open('');
     this.render();
   }
 
@@ -142,31 +152,31 @@ export class CommandPalette<Extra extends string = never> {
   }
 
   private render() {
-    this.view.clear();
-    const commands = this.registry.search(this.view.input.value, this.locale);
-    if (!commands.length) this.view.status.textContent = this.i18n.t('noMatchingCommands');
+    const { view } = this;
+    view.clear();
+    const commands = this.registry.search(view.input.value, this.locale);
+    if (!commands.length) view.status.textContent = this.i18n.t('noMatchingCommands');
     for (const command of commands) {
       const run = async () => {
+        this.executing = true;
         this.close();
+        this.executing = false;
         try { await this.registry.execute(command.id); }
         catch (error) {
           if (this.onError) this.onError(error);
           else {
             this.open();
-            this.view.status.textContent = String(error);
+            view.status.textContent = String(error);
           }
         }
       };
-      const el = button(command.label, run);
-      const subtitle = document.createElement('small');
-      subtitle.textContent = command.subtitle;
-      el.append(' ', subtitle);
+      const control = button(command.label, run);
+      if (command.subtitle) control.append(' ', el('small', { textContent: command.subtitle }));
       if (command.shortcut) {
-        const shortcut = document.createElement('kbd');
-        shortcut.textContent = command.shortcut;
-        el.append(' ', shortcut);
+        const shortcut = el('kbd', { textContent: command.shortcut });
+        control.append(' ', shortcut);
       }
-      this.view.addRow([el], () => el.click());
+      view.addRow([control], () => control.click());
     }
   }
 }

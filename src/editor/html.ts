@@ -3,33 +3,18 @@ import DOMPurify from 'dompurify';
 
 const readingOptions = {
   RETURN_DOM_FRAGMENT: true as const,
-  FORBID_TAGS: ['style', 'textarea', 'form', 'iframe', 'object', 'embed', 'base', 'meta',
-    'applet', 'script', 'title', 'xmp', 'noembed', 'noframes', 'plaintext', 'button', 'select',
-    'option', 'optgroup', 'fieldset', 'legend', 'datalist', 'output', 'noscript', 'foreignobject',
-    'dialog', 'label'],
-  FORBID_ATTR: ['style', 'srcdoc', 'data-edit-start', 'data-edit-end', 'data-source', 'data-start', 'data-end',
-    'popover', 'popovertarget', 'popovertargetaction', 'tabindex'],
+  FORBID_TAGS: 'style textarea form iframe object embed base meta applet script title xmp noembed noframes plaintext button select option optgroup fieldset legend datalist output noscript foreignobject dialog label'.split(' '),
+  FORBID_ATTR: 'style srcdoc data-edit-start data-edit-end data-source data-start data-end popover popovertarget popovertargetaction tabindex'.split(' '),
 };
 
-const internalClass = /^(?:markdown-|jot-|code-copy|table-cell-content|panel|more-menu|notice|toolbar|statusbar|writing|loading|note-)/;
-const paletteId = /^palette-\d+-(?:title|results(?:-\d+)?)$/i;
+const internalClass = /^(?:markdown-|jot-|code-copy|code-language$|table-cell-content|panel|more-menu|notice|toolbar|statusbar|writing|loading|note-)/;
+const internalId = /^(?:jot-|palette-\d+-(?:title|results(?:-\d+)?)$|boot-|btn-|capture-shortcut-|font-|history-|import-|note-|notice-|panel-|restore|save-|shortcut-|version-|zoom-)/i;
 const reservedNames = new Set([
   ...Object.getOwnPropertyNames(globalThis).map(key => key.toLowerCase()),
-  'location', 'document', 'window', 'body', 'cookie', 'domain', 'createelement', 'getelementbyid',
-  'innerhtml', 'eval', 'top', 'parent', 'self', 'frames', 'localstorage', 'sessionstorage',
-  'app', 'autostart', 'boot-quit', 'boot-retry', 'btn-backup', 'btn-export-zip', 'btn-import',
-  'btn-integrity', 'btn-vacuum', 'capture-shortcut-clear', 'capture-shortcut-record',
-  'capture-shortcut-result', 'commands', 'copy-version', 'count', 'data-path', 'delete', 'dismiss',
-  'drag', 'editor', 'empty-trash', 'filter-starred', 'find', 'font-dec', 'font-inc', 'font-reset',
-  'font-size-val', 'hide', 'history', 'history-diff-tab', 'history-raw-tab', 'import-file-input',
-  'list-caption', 'loading', 'maintenance-result', 'menu', 'mode-toggle', 'more', 'new', 'note-list',
-  'note-title', 'notes', 'notice', 'notice-text', 'panel', 'panel-body', 'panel-close',
-  'panel-notice', 'panel-title', 'pin', 'quit', 'redo', 'restore', 'restore-as-new',
-  'restore-version', 'restore-version-new', 'save-label', 'save-status', 'search', 'settings',
-  'shortcut-form', 'shortcut-help', 'shortcut-input', 'shortcut-record', 'shortcut-result', 'star',
-  'tag-strip', 'toggle-history-search', 'trash', 'undo', 'version-date', 'version-diff',
-  'version-list', 'version-preview', 'zoom-indicator',
-  'constructor', '__proto__', 'attributes', 'children', 'forms', 'submit', 'action',
+  ...('location document window body cookie domain createelement getelementbyid innerhtml eval top parent self frames localstorage sessionstorage ' +
+    'app autostart backup-list commands copy-version count data-path delete dismiss drag editor empty-trash filter-starred find hide history include-trash ' +
+    'list-caption loading maintenance-result menu mode-toggle more new notes notice panel paper-tint pin quit redo search settings shortcuts star ' +
+    'tag-strip toggle-history-search trash undo constructor __proto__ attributes children forms submit action').split(' '),
 ]);
 
 // Tests and external benchmarks can supply a purifier bound to their own DOM.
@@ -50,7 +35,7 @@ export function sanitizeReadingFragment(html: string, purifier = DOMPurify) {
     }
     for (const attr of ['id', 'name']) {
       const value = el.getAttribute(attr);
-      if (value && (reservedNames.has(value.toLowerCase()) || paletteId.test(value))) el.removeAttribute(attr);
+      if (value && (reservedNames.has(value.toLowerCase()) || internalId.test(value))) el.removeAttribute(attr);
     }
   }
   // Unwrapped elements can leave adjacent text nodes in a single source range.

@@ -1,6 +1,6 @@
 import { marked } from 'marked';
 import { safeMarkedLexer } from '../editor/safe-marked';
-import { $ } from '../ui/dom';
+import { $, el, on } from '../ui/dom';
 import type { I18n } from '../i18n';
 import { countCodePoints } from '../text-metrics';
 import type { Note } from '../types';
@@ -30,33 +30,26 @@ export function computeNoteStats(text: string) {
 }
 
 export function bindStats(button: HTMLButtonElement, i18n: I18n, getNote: () => Note | undefined) {
-  const panel = document.createElement('dialog');
-  const list = document.createElement('dl');
-  panel.append(list);
-  panel.className = 'jot-stats';
-  panel.popover = 'auto';
+  const list = el('dl');
+  const panel = el('dialog', { className: 'jot-stats', popover: 'auto' }, list);
   $('.statusbar').append(panel);
   button.popoverTargetElement = panel;
-  panel.addEventListener('beforetoggle', event => {
+  on(panel, 'beforetoggle', event => {
     if ((event as ToggleEvent).newState !== 'open') return;
     const note = getNote();
     if (!note) { event.preventDefault(); return; }
     const stats = computeNoteStats(note.content);
-    const row = (label: string, value: string) => {
-      const term = document.createElement('dt'), detail = document.createElement('dd');
-      term.textContent = label;
-      detail.textContent = value;
-      list.append(term, detail);
-    };
+    const { t, formatNumber: fmt } = i18n;
+    const row = (label: string, value: string) => list.append(el('dt', { textContent: label }), el('dd', { textContent: value }));
     list.replaceChildren();
-    panel.setAttribute('aria-label', i18n.t('noteStats'));
-    row(i18n.t('cjk'), i18n.formatNumber(stats.cjk));
-    row(i18n.t('words'), i18n.formatNumber(stats.words));
-    row(i18n.t('codePoints'), i18n.formatNumber(stats.codePoints));
-    row(i18n.t('lines'), i18n.formatNumber(stats.lines));
-    row(i18n.t('paragraphs'), i18n.formatNumber(stats.paragraphs));
-    if (stats.tasks) row(i18n.t('tasks'), i18n.formatNumber(stats.completed) + ' / ' + i18n.formatNumber(stats.tasks));
-    row(i18n.t('updated'), i18n.formatDate(note.updated_at));
+    panel.setAttribute('aria-label', t('noteStats'));
+    row(t('cjk'), fmt(stats.cjk));
+    row(t('words'), fmt(stats.words));
+    row(t('codePoints'), fmt(stats.codePoints));
+    row(t('lines'), fmt(stats.lines));
+    row(t('paragraphs'), fmt(stats.paragraphs));
+    if (stats.tasks) row(t('tasks'), `${fmt(stats.completed)} / ${fmt(stats.tasks)}`);
+    row(t('updated'), i18n.formatDate(note.updated_at));
   });
   return () => panel.hidePopover?.();
 }

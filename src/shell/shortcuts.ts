@@ -1,3 +1,4 @@
+import { on } from '../ui/dom';
 import type { createFindBar } from '../editor/find-replace';
 import { fontZoomFromKeyEvent, type ZoomAction } from '../settings/font-zoom';
 import { isRecordingShortcut } from '../settings/shortcut-recorder';
@@ -13,53 +14,40 @@ interface ShortcutActions {
   zoom(action: ZoomAction): Promise<void>;
   newNote(): Promise<void>;
   search(): Promise<void>;
+  shortcuts(): void;
   outline(): void;
   quickSwitch(): void;
 }
 
 export function bindShellShortcuts(actions: ShortcutActions, signal: AbortSignal) {
   // Claim Escape before the Markdown field can switch to reading mode.
-  document.addEventListener('keydown', e => {
-    if (e.key !== 'Escape' || e.isComposing || actions.editor.composing ||
+  on(document, 'keydown', e => {
+    const k = e as KeyboardEvent;
+    if (k.key !== 'Escape' || k.isComposing || actions.editor.composing ||
         actions.modals.isOpen() || isRecordingShortcut() || actions.findBar.element.hidden) return;
-    e.preventDefault();
-    e.stopPropagation();
+    k.preventDefault();
+    k.stopPropagation();
     actions.findBar.close();
   }, { capture: true, signal });
-  document.addEventListener('keydown', e => {
+  on(document, 'keydown', event => {
+    const e = event as KeyboardEvent;
     if (e.defaultPrevented || e.isComposing || actions.editor.composing || actions.modals.isOpen() || isRecordingShortcut() || !actions.canFind()) return;
-    const key = e.key.toLowerCase();
-    const modifier = (e.ctrlKey || e.metaKey) && !e.altKey;
+    const key = e.key.toLowerCase(), modifier = (e.ctrlKey || e.metaKey) && !e.altKey;
+    const claim = (fn: () => unknown) => { e.preventDefault(); if (!e.repeat) void fn(); };
     if (e.target !== actions.textarea && e.target instanceof Element &&
         !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) &&
-        e.target.closest('.markdown-document') &&
-        modifier && (key === 'z' || key === 'y')) {
+        e.target.closest('.markdown-document') && modifier && (key === 'z' || key === 'y')) {
       e.preventDefault();
       actions.editor.undo(key === 'y' || e.shiftKey);
       return;
     }
+    if (key === 'f1' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && e.keyCode !== 229) return claim(actions.shortcuts);
     const zoom = fontZoomFromKeyEvent(e);
-    if (zoom) {
-      e.preventDefault();
-      void actions.zoom(zoom);
-      return;
-    }
+    if (zoom) { e.preventDefault(); void actions.zoom(zoom); return; }
     if (e.ctrlKey && !e.metaKey && !e.altKey && ((e.shiftKey && key === 'o') || (!e.shiftKey && key === 'tab'))) {
-      e.preventDefault();
-      if (!e.repeat) {
-        if (key === 'o') actions.outline();
-        else actions.quickSwitch();
-      }
-      return;
+      return claim(key === 'o' ? actions.outline : actions.quickSwitch);
     }
-    if (modifier && !e.shiftKey && (key === 'f' || key === 'h')) {
-      e.preventDefault();
-      actions.findBar.open(key === 'h');
-      return;
-    }
-    if (e.ctrlKey && !e.altKey && !e.shiftKey && (key === 'n' || key === 'p')) {
-      e.preventDefault();
-      void (key === 'n' ? actions.newNote() : actions.search());
-    }
+    if (modifier && !e.shiftKey && (key === 'f' || key === 'h')) return claim(() => actions.findBar.open(key === 'h'));
+    if (e.ctrlKey && !e.altKey && !e.shiftKey && (key === 'n' || key === 'p')) return claim(key === 'n' ? actions.newNote : actions.search);
   }, { signal });
 }

@@ -1,6 +1,11 @@
 import type { zhCN } from './zh-CN';
 
 export const enUS = {
+  shortcuts: 'Keyboard shortcuts',
+  recallGroup: 'Recall & window',
+  writingGroup: 'Writing & Markdown',
+  navGroup: 'Navigation & search',
+  viewGroup: 'Recovery & view',
   noteStats: "Note statistics",
   cjk: "CJK characters",
   words: "Latin words",
@@ -33,6 +38,13 @@ export const enUS = {
   createLinkedNote: 'Create note “{title}”',
   unfinishedTasks: 'Unfinished tasks',
   sortRecent: 'Recent (starred first)',
+  conflictRecovered: 'Your draft was saved as a copy. The latest text is now open.',
+  openRecoveredCopy: 'Open recovered copy',
+  reviewRestore: 'The current note changed. Review the updated diff and confirm Restore again.',
+  copyPath: 'Copy path',
+  includeTrash: 'Include Trash in ZIP',
+  previousNote: 'Switch to previous note',
+  allTags: 'All tags (+{count})',
   sortTitle: 'Title A–Z',
   openNote: 'Open note',
   // Window and editor
@@ -291,4 +303,7 @@ export const enUS = {
   editBlankLine: 'Edit blank line',
   editParagraph: 'Edit paragraph',
   appendText: 'Write at the end of the note',
+  copyMarkdown: 'Copy Markdown source',
+  alignTable: 'Cycle table column alignment',
+  evalMath: 'Evaluate math expression',
 } as const satisfies Record<keyof typeof zhCN, string>;

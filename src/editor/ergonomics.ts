@@ -1,12 +1,13 @@
+import { ContainerPrefix, matchFence, maxContainerDepth, nextColumn, validFenceOpening } from './prefix';
 import { closeFence, wrapSelection } from './autopair';
 import { insertTableRow } from './table-edit';
-import { lineStart, lineEnd, splice, lineEnding, lineCommand, codeCommand, type LineAction } from './line-ops';
+import { lineStart, lineEnd, nearbyEnding, splice, lineEnding, lineCommand, codeCommand, type LineAction } from './line-ops';
 import { clipboardText } from './html';
 import { deletionRange } from './offsets';
 import type { SelectionBridge } from './selection-bridge';
 import type { RenderTree } from './render-tree';
 import type { CaretGeometry } from './caret-geometry';
-import { Lexer, Tokenizer } from 'marked';
+import { Lexer, Tokenizer, type Token } from 'marked';
 import { exceedsPreviewBudget, safeMarkedLexer } from './safe-marked';
 import type { Selection } from '../history';
 import { isSafeExternalUrl } from './links';
@@ -29,21 +30,18 @@ export function touchesFence(text: string, start: number, end: number) {
   const rules = Lexer.rules.block.gfm;
   let pendingBlank = false;
   let at = 0;
+  const prefix = new ContainerPrefix();
   while (at <= end || pendingBlank) {
     const match = lines.exec(text)!;
     const line = match[1];
     const selected = at <= end && at + line.length >= start;
-    let pos = 0, column = 0, base = 0, depth = 0;
-    const indent = () => {
-      while (line[pos] === ' ' || line[pos] === '\t') column += line[pos++] === '\t' ? 4 - column % 4 : 1;
-    };
-    indent();
+    let base = 0, depth = 0;
+    prefix.reset(line);
     while (depth < containers.length) {
+      const { pos, column } = prefix;
       const container = containers[depth];
       if (container === '>' && column - base < 4 && line[pos] === '>') {
-        pos++; column++;
-        base = column + Number(line[pos] === ' ' || line[pos] === '\t');
-        indent();
+        base = prefix.quoteBase();
       } else if (typeof container === 'number' && (column >= base + container || pos === line.length)) {
         base += container;
       } else {
@@ -60,11 +58,11 @@ export function touchesFence(text: string, start: number, end: number) {
       }
       depth++;
     }
-    const blank = pos === line.length;
+    const blank = prefix.pos === line.length;
     // The GFM table rule knows which lines interrupt its body (including
     // indented code). Test just this row in an already-open two-column table.
     if (table) {
-      const row = 'a|b\n-|-\n' + ' '.repeat(Math.max(0, column - base)) + line.slice(pos);
+      const row = 'a|b\n-|-\n' + ' '.repeat(Math.max(0, prefix.column - base)) + line.slice(prefix.pos);
       table = !blank && !!rules.table.exec(row)?.[3];
       if (table) { at = lines.lastIndex; continue; }
     }
@@ -72,51 +70,47 @@ export function touchesFence(text: string, start: number, end: number) {
     // line follows in the same containers. Resolve that one-line lookahead
     // with the same prefix scanner, including quoted and tabbed blanks.
     if (pendingBlank && !blank) {
-      if (fence || column - base >= 4) return true;
+      if (fence || prefix.column - base >= 4) return true;
       if (at > end) return false;
       pendingBlank = false;
     }
     if (htmlEnd) {
-      if (htmlEnd.test(line.slice(pos))) htmlEnd = undefined;
+      if (htmlEnd.test(line.slice(prefix.pos))) htmlEnd = undefined;
     } else if (fence) {
       if (selected) {
-        if (!blank || column > base) return true;
+        if (!blank || prefix.column > base) return true;
         pendingBlank = true;
       }
-      const close = line.slice(pos).trimEnd();
-      if (column - base < 4 && close.startsWith(fence) && (fence[0] === '`' ? /^`+$/.test(close) : /^~+$/.test(close))) fence = '';
+      const close = line.slice(prefix.pos).trimEnd();
+      if (prefix.column - base < 4 && close.startsWith(fence) && (fence[0] === '`' ? /^`+$/.test(close) : /^~+$/.test(close))) fence = '';
     } else if (blank) {
       paragraph = false;
       if (indented && selected) pendingBlank = true;
     } else {
       indented = false;
-      while (column - base < 4) {
-        if (line[pos] === '>') {
-          containers.push('>'); column++; pos++;
-          base = column + Number(line[pos] === ' ' || line[pos] === '\t');
-          indent();
+      while (prefix.column - base < 4) {
+        if (line[prefix.pos] === '>') {
+          containers.push('>');
+          base = prefix.quoteBase();
         } else {
-          if (rules.hr.test(line.slice(pos))) break;
-          const marker = /^(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$)/.exec(line.slice(pos));
+          if (rules.hr.test(line.slice(prefix.pos))) break;
+          const marker = /^(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$)/.exec(line.slice(prefix.pos));
           if (!marker || paragraph && /^\d/.test(marker[0]) && parseInt(marker[0]) !== 1) break;
-          pos += marker[0].length; column += marker[0].length;
-          const after = column;
-          indent();
-          const next = column - after > 4 || column === after ? after + 1 : column;
+          const next = prefix.listBase(marker[0].length);
           containers.push(next - base); base = next;
         }
-        if (containers.length > 32) return true; // Same literal fallback as the block lexer.
+        if (containers.length > maxContainerDepth) return true; // Same literal fallback as the block lexer.
         paragraph = false;
       }
-      const body = line.slice(pos);
-      if (column - base >= 4) {
+      const body = line.slice(prefix.pos);
+      if (prefix.column - base >= 4) {
         indented = !paragraph && !!body;
         if (indented && selected) return true;
       } else {
-        const opening = /^(?:`{3,}|~{3,})/.exec(body);
-        if (opening && (body[0] === '~' || body.indexOf('`', opening[0].length) < 0)) {
+        const opening = matchFence(body, 0);
+        if (opening && validFenceOpening(opening)) {
           if (selected) return true;
-          fence = opening[0]; paragraph = false;
+          fence = opening[1]; paragraph = false;
         } else if (body.startsWith('<') && rules.html.test(body) &&
             (!paragraph || rules.paragraph.exec('p\n' + body)?.[0] === 'p')) {
           const tag = /^<(script|pre|style|textarea)(?=[\s>])/i.exec(body)?.[1];
@@ -149,15 +143,16 @@ export function smartEnter(text: string, selection: Selection): EditorCommand | 
   if (end > to || exceedsPreviewBudget(text)) return null;
   const line = text.slice(from, to);
   if (/^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(line)) return null;
-  const list = listPrefix.exec(line);
-  const prefix = list?.[0] ?? quotePrefix.exec(line)?.[0];
+  const quote = quotePrefix.exec(line)?.[0] ?? '';
+  const list = listPrefix.exec(line.slice(quote.length));
+  const prefix = quote + (list?.[0] ?? '');
   if (!prefix || start < from + prefix.length || touchesFence(text, start, end)) return null;
   if (!(text.slice(from + prefix.length, start) + text.slice(end, to)).trim()) {
-    return splice(text, from, to, '', 'insertParagraph');
+    return splice(text, from, to, list ? quote : '', 'insertParagraph');
   }
   const marker = list?.[3] ? String(Number(list[3]) + 1) + list[4] : list?.[2];
-  const next = list ? list[1] + marker + list[5] + (list[6] === undefined ? '' : '[ ]' + (list[7] || ' ')) : prefix;
-  const newline = text.slice(to).match(/^(\r\n|[\r\n])/)?.[0] ?? text.slice(0, from).match(/(\r\n|[\r\n])$/)?.[0] ?? '\n';
+  const next = list ? quote + list[1] + marker + list[5] + (list[6] === undefined ? '' : '[ ]' + (list[7] || ' ')) : prefix;
+  const newline = nearbyEnding(text, from, to);
   return splice(text, start, end, newline + next, 'insertParagraph');
 }
 
@@ -180,7 +175,7 @@ export function unwrapPrefix(text: string, caret: number): EditorCommand | null 
 
 function columns(indent: string) {
   let n = 0;
-  for (const ch of indent) n += ch === '\t' ? 4 - n % 4 : 1;
+  for (const ch of indent) n = nextColumn(n, ch);
   return n;
 }
 
@@ -250,7 +245,7 @@ export function indentList(text: string, selection: Selection, dedent = false): 
       let col = 0;
       keep = 0;
       for (const ch of indent) {
-        col += ch === '\t' ? 4 - col % 4 : 1;
+        col = nextColumn(col, ch);
         if (col > target) break;
         keep++;
       }
@@ -310,6 +305,35 @@ export function toggleFormat(text: string, selection: Selection, marker: InlineF
   const { start, end, direction } = selection;
   const selected = text.slice(start, end), size = marker.length;
   const type = { '**': 'formatBold', '*': 'formatItalic', '`': 'insertReplacementText', '~~': 'formatStrikeThrough' }[marker];
+  if (marker === '`') {
+    const left = text.slice(0, start), right = text.slice(end);
+    let longest = 0;
+    for (const run of selected.matchAll(/`+/g)) longest = Math.max(longest, run[0].length);
+    const ticks = '`'.repeat(longest + 1);
+    const padding = selected.startsWith('`') || selected.endsWith('`') ||
+      selected.startsWith(' ') && selected.endsWith(' ') ? ' ' : '';
+    const open = ticks + padding, close = padding + ticks;
+    if (left.endsWith(open) && right.startsWith(close)) {
+      return splice(text, start - open.length, end + close.length, selected, type,
+        start - open.length, end - open.length, direction);
+    }
+    // Preserve the existing shortcut for a selection spanning sibling code
+    // spans. Their edge delimiters already participate in the formatting.
+    const surrounded = left.endsWith('`') && right.startsWith('`');
+    const candidate = surrounded ? '`' + selected + '`' : selected;
+    const tokens = longest && candidate.startsWith('`') && candidate.endsWith('`') ? Lexer.lexInline(candidate) : [];
+    if (!(tokens.length > 1 && tokens[0].type === 'codespan' && tokens.at(-1)?.type === 'codespan')) {
+      if (!surrounded && tokens.length === 1 && tokens[0].type === 'codespan' && tokens[0].raw === selected) {
+        const delim = /^`+/.exec(selected)![0].length;
+        let payload = selected.slice(delim, -delim);
+        if (payload.length >= 2 && payload.startsWith(' ') && payload.endsWith(' ') && /[^ ]/.test(payload)) {
+          payload = payload.slice(1, -1);
+        }
+        return splice(text, start, end, payload, type, start, start + payload.length, direction);
+      }
+      return splice(text, start, end, open + selected + close, type, start + open.length, end + open.length, direction);
+    }
+  }
   const wraps = (left: string, right: string) => left.endsWith(marker) && right.startsWith(marker) &&
     (marker !== '*' || (left.match(/\*+$/)![0].length % 2 === 1 && right.match(/^\*+/)![0].length % 2 === 1));
   const singleSpan = (span: string) => {
@@ -330,9 +354,29 @@ export function toggleFormat(text: string, selection: Selection, marker: InlineF
 
 function linkLabel(text: string) { return text.replace(/[\\\[\]]/g, '\\$&'); }
 
+function insideInlineCode(text: string, start: number, end: number) {
+  let from = lineStart(text, start), to = lineEnd(text, end);
+  for (let p: number, s: number; from > 0 && text.slice(s = lineStart(text, p = from - (text[from - 1] === '\n' && text[from - 2] === '\r' ? 2 : 1)), p).trim(); ) from = s;
+  for (let s: number, e: number; to < text.length && text.slice(s = to + lineEnding(text, to).length, e = lineEnd(text, s)).trim(); ) to = e;
+  const visit = (tokens: readonly Token[], parent: string, base: number): boolean => {
+    let pos = 0;
+    for (const token of tokens) {
+      const at = parent.indexOf(token.raw, pos);
+      if (at < 0) continue;
+      pos = at + token.raw.length;
+      if (token.type === 'codespan' && base + at < end && base + pos > start) return true;
+      if ('tokens' in token && token.tokens && visit(token.tokens, token.raw, base + at)) return true;
+    }
+    return false;
+  };
+  const slice = text.slice(from, to);
+  return visit(Lexer.lexInline(slice), slice, from);
+}
+
 export function insertLink(text: string, selection: Selection, pasted?: string): EditorCommand | null {
   const { start, end } = selection;
-  if (pasted !== undefined && (start === end || !isSafeExternalUrl(pasted))) return null;
+  if (pasted !== undefined && (start === end || !isSafeExternalUrl(pasted) ||
+    touchesFence(text, start, end) || insideInlineCode(text, start, end))) return null;
   const label = linkLabel(text.slice(start, end));
   const url = pasted?.replace(/[()<>]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase()) ?? 'https://';
   const replacement = '[' + label + '](' + url + ')';
@@ -406,22 +450,23 @@ export function editingHandlers(editor: EditingActions, tree: RenderTree, bridge
       if (leaf) editor.activateLeaf(leaf, 0);
       return;
     }
+    const { text } = editor;
     let point = selection.start;
     if (row.rowIndex === 0) {
-      const end = lineEnd(editor.text, point);
-      point = end + lineEnding(editor.text, end).length;
+      const end = lineEnd(text, point);
+      point = end + lineEnding(text, end).length;
     }
     const ordinal = [...preview.querySelectorAll('table')].indexOf(table);
-    const rowText = editor.text.slice(lineStart(editor.text, point), lineEnd(editor.text, point));
+    const rowText = text.slice(lineStart(text, point), lineEnd(text, point));
     // A completely empty unframed row looks like a framed short row. Its
     // delimiter line still records the table's original pipe style.
     let style = point;
     if (/^[ \t>|]*$/.test(rowText)) {
       const first = tree.leaves(table.rows[0])[0];
-      const headerEnd = lineEnd(editor.text, tree.ranges.get(first)!.start);
-      style = headerEnd + lineEnding(editor.text, headerEnd).length;
+      const headerEnd = lineEnd(text, tree.ranges.get(first)!.start);
+      style = headerEnd + lineEnding(text, headerEnd).length;
     }
-    const cmd = insertTableRow(editor.text, point, columns, next % columns, style);
+    const cmd = insertTableRow(text, point, columns, next % columns, style);
     if (cmd && editor.applyCommand(cmd, cmd.inputType, true, true)) {
       const rows = preview.querySelectorAll('table')[ordinal]?.rows;
       const target = rows?.[rows.length - 1]?.cells[next % columns];
@@ -516,6 +561,12 @@ export function editingHandlers(editor: EditingActions, tree: RenderTree, bridge
     const selection = editor.getSelection();
     const command = insertLink(editor.text, selection, pasted);
     if (command) { e.preventDefault(); editor.applyCommand(command, command.inputType, true); return; }
+    const fence = editor.mode === 'local' ? tree.fences.get(input.parentElement!) : undefined;
+    if (fence?.continuation && !fence.empty && /[\r\n]/.test(pasted)) {
+      e.preventDefault();
+      editor.applyFieldEdit(selection, pasted.replace(/\r\n?|\n/g, m => m + fence.continuation), 'insertFromPaste');
+      return;
+    }
     if (editor.mode === 'local' && input.closest('p,li') && !input.closest('pre,table')) {
       const text = editor.text;
       const from = lineStart(text, selection.start), to = lineEnd(text, selection.start);
@@ -537,7 +588,7 @@ export function editingHandlers(editor: EditingActions, tree: RenderTree, bridge
     if (text === undefined) return;
     e.preventDefault();
     const selected = bridge.renderedSelection();
-    const selection = selected ?? editor.getSelection();
+    const selection = bridge.readingSelection(editor.getSelection(), selected);
     const link = insertLink(editor.text, selection, text);
     if (link) {
       editor.applyCommand(link, link.inputType, false, false, selection);
@@ -561,12 +612,7 @@ export function editingHandlers(editor: EditingActions, tree: RenderTree, bridge
     const deletion = e.key === 'Backspace' || e.key === 'Delete';
     const altGr = Boolean(e.getModifierState?.('AltGraph')) && !e.metaKey;
     const typing = ((!e.ctrlKey && !e.metaKey && !e.altKey) || altGr) && Array.from(e.key).length === 1;
-    const ime = e.key === 'Process';
     const pasteEnter = editor.afterPaste && target === preview && e.key === 'Enter';
-    if (ime) {
-      if (!selection) editor.resumeAt(bridge.keyboardSelection(target, editor.getSelection(), editor.text.length));
-      return;
-    }
     if (selection && selection.start !== selection.end) {
       const command = typing ? wrapSelection(editor.text, selection, e.key) : formatShortcut(e, editor.text, selection);
       if (command) {
@@ -584,7 +630,7 @@ export function editingHandlers(editor: EditingActions, tree: RenderTree, bridge
         editor.replaceRenderedSelection(selection, replacement, inputType);
         return;
       }
-      const caret = bridge.keyboardSelection(target, editor.getSelection(), editor.text.length);
+      const caret = bridge.readingSelection(editor.getSelection(), selection);
       const range = deletion && caret.start === caret.end
         ? { ...caret, ...deletionRange(editor.text, caret.start, e.key === 'Backspace') } : caret;
       if (replacement || range.start !== range.end) {

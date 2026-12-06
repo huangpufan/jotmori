@@ -1,8 +1,6 @@
 // Chromium semantic HTML from Marked 18.4.0. Retire an entry as soon as its official DOM matches.
 export const markedParserDifferenceHTML: Record<string, string> = {
   'CommonMark #148': '<table><tbody><tr><td><pre>**Hello**,<p><em>world</em>.\n</p></pre><p></p></td></tr></tbody></table>',
-  'CommonMark #174': '<blockquote><div>\nfoo</div></blockquote><p>bar</p>',
-  'CommonMark #175': '<ul><li><div></div></li><li>foo</li></ul>',
   'CommonMark #191': '<pre><code>&lt;td&gt;\n  Hi\n&lt;/td&gt;\n</code></pre><table>  <tbody><tr>\n  </tr></tbody></table>',
   'CommonMark #241': '<blockquote><p>foo\n </p></blockquote>',
   'CommonMark #602': '<p>&lt;<a href="https://foo.bar/baz">https://foo.bar/baz</a> bim&gt;</p>',

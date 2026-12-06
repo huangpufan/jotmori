@@ -107,7 +107,7 @@ test('Star, #tag filtering, Ctrl+P exact snippet jump, and Find Deleted Sentence
   await expect(page.locator('.history-hit')).toHaveCount(1);
   await expect(page.locator('.history-hit').first()).toContainText('旧合同编号9988');
   await page.locator('.history-hit').getByRole('button', { name: '打开便签' }).click();
-  await expect(page.locator('#note-title')).toHaveText('# 项目交接 #工作');
+  await expect(page.locator('#note-title')).toHaveText('项目交接 #工作');
   await expect(editor).toHaveValue(edited);
   await navigationCommand(page, 'note.searchHistory');
   await page.locator('#search').fill('旧合同编号9988');
@@ -395,20 +395,118 @@ test('local links, backlinks and tag discovery navigate across saved notes', asy
   await expect(panel.locator('.note-row strong')).toHaveText(['Source']);
   await page.keyboard.press('Escape');
   await ctrlClickText(page, '[[destination]]');
-  await expect(page.locator('#note-title')).toHaveText('# Destination');
+  await expect(page.locator('#note-title')).toHaveText('Destination');
   await navigationCommand(page, 'note.backlinks');
   await expect(panel.locator('.note-row strong')).toHaveText(['Source']);
   await panel.locator('#search').press('Enter');
-  await expect(page.locator('#note-title')).toHaveText('# Source');
+  await expect(page.locator('#note-title')).toHaveText('Source');
   await navigationCommand(page, 'note.links');
   await panel.getByRole('button', { name: '[[Draft]]', exact: true }).click();
   await expect(panel.getByRole('button', { name: '新建便签「Draft」' })).toBeFocused();
   await page.keyboard.press('Escape');
-  await expect(page.locator('#note-title')).toHaveText('# Source');
+  await expect(page.locator('#note-title')).toHaveText('Source');
   await ctrlClickText(page, '[[Draft]]');
   await panel.getByRole('button', { name: '新建便签「Draft」' }).click();
-  await expect(page.locator('#note-title')).toHaveText('# Draft');
+  await expect(page.locator('#note-title')).toHaveText('Draft');
   await saved(page);
   const notes = await page.request.post('/__test/data', { data: { type: 'list_notes', deleted: false, query: '# Draft' } });
   expect((await notes.json()).value).toHaveLength(1);
+});
+
+test('Setext heading outline after emoji jumps to exact offset and keeps clean title', async ({ page }) => {
+  const editor = page.locator('#editor');
+  const note = '# 计划 #工作\n\n前导 😀 段落\n\n目标小节\n---\n\n正文';
+  await editor.fill(note);
+  await saved(page);
+  await expect(page.locator('#note-title')).toHaveText('计划 #工作');
+  await page.keyboard.press('Control+Shift+O');
+  const panel = page.locator('#panel');
+  await expect(panel).toBeVisible();
+  await panel.getByRole('button', { name: /目标小节/ }).click();
+  await expect(panel).toBeHidden();
+  await page.keyboard.type('X');
+  await saved(page);
+  await page.keyboard.press('Escape');
+  const expected = note.replace('目标小节', 'X');
+  const read = await page.request.post('/__test/data', { data: { type: 'list_notes', deleted: false, query: 'X\n---' } });
+  expect((await read.json()).value).toHaveLength(1);
+  await expect(page.locator('.markdown-document')).toContainText('X');
+  await page.locator('#mode-toggle').click();
+  await expect(editor).toHaveValue(expected);
+});
+
+test('slash insertion, callout rendering, stats popover, paper tint, and F1 shortcuts work end-to-end', async ({ page }) => {
+  const editor = page.locator('#editor');
+  await editor.fill('> [!TIP]\n> 保持本地优先\n\n');
+  await saved(page);
+  await editor.press('End');
+  await page.keyboard.type('/');
+  const slash = page.locator('.jot-slash');
+  await expect(slash).toBeVisible();
+  await page.keyboard.press('Enter');
+  await saved(page);
+  await page.locator('#mode-toggle').click();
+  await expect(page.locator('blockquote[data-callout="tip"]')).toBeVisible();
+
+  await page.locator('#count button').click();
+  await expect(page.locator('.jot-stats')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  await page.locator('#more').click();
+  await page.locator('#settings').click();
+  await page.locator('select[name="paper-tint"]').selectOption('warm');
+  await expect(page.locator('html')).toHaveAttribute('data-paper', 'warm');
+  await page.keyboard.press('Escape');
+
+  await page.keyboard.press('F1');
+  await expect(page.locator('#panel')).toBeVisible();
+  await expect(page.locator('.shortcut-sheet')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#panel')).toBeHidden();
+
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-paper', 'warm');
+  await expect(page.locator('blockquote[data-callout="tip"]')).toBeVisible();
+});
+
+test('history search keyboard selection, fragment insertion, math eval, and table alignment round-trip', async ({ page }) => {
+  const editor = page.locator('#editor');
+  const v1 = '账单\n\n午餐：45 * 3\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n旧条目标记7711';
+  await editor.fill(v1);
+  await saved(page);
+  await page.locator('#new').click();
+  await expect(editor).toHaveValue('');
+  await page.keyboard.press('Control+Tab');
+  await expect(page.locator('#note-title')).toHaveText('账单');
+  await page.locator('#mode-toggle').click();
+
+  const v2 = '账单\n\n午餐：45 * 3\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n新条目';
+  await editor.fill(v2);
+  await saved(page);
+
+  await navigationCommand(page, 'note.searchHistory');
+  await page.locator('#search').fill('旧条目标记7711');
+  const hit = page.locator('.history-hit').first();
+  await expect(hit).toBeVisible();
+  await page.locator('#search').press('ArrowDown');
+  await expect(hit).toHaveAttribute('aria-selected', 'true');
+  await hit.getByRole('button', { name: /插入/ }).click();
+  await saved(page);
+  await expect(page.locator('.markdown-document')).toContainText('旧条目标记7711');
+  await page.keyboard.press('Control+z');
+  await saved(page);
+  await expect(page.locator('.markdown-document')).not.toContainText('旧条目标记7711');
+
+  // Evaluate math expression via real click + Command Palette
+  await page.locator('.markdown-document p', { hasText: '45 * 3' }).click();
+  await navigationCommand(page, 'note.evalMath');
+  await saved(page);
+  await expect(page.locator('.markdown-document')).toContainText('午餐：45 * 3 = 135');
+
+  // Cycle table column alignment via real cell click + Command Palette
+  await page.locator('.markdown-document td', { hasText: '1' }).click();
+  await navigationCommand(page, 'note.alignTable');
+  await saved(page);
+  await page.locator('#mode-toggle').click();
+  await expect(editor).toHaveValue(/\| :---: \| --- \|/);
 });

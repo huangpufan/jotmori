@@ -5,10 +5,12 @@ import { safeMarkedLexer } from './safe-marked';
 
 export interface LocalReference { kind: 'wiki' | 'tag'; value: string }
 
-function* references(text: string): Generator<{ ref: LocalReference; start: number; end: number }> {
+function* references(tokens: Token[]): Generator<{ ref: LocalReference; start: number; end: number }> {
   const pattern = /\[\[([^\[\]\r\n\u0000]+)\]\]|(?<![^\s\p{Ps}\p{Pi}"'])#([\p{L}\p{N}_/-]+)/gu;
+  const text = inlineSource(tokens);
+  const raw = tokens.map(token => token.raw).join('');
   for (const match of text.matchAll(pattern)) {
-    const value = (match[1] ?? match[2]).trim();
+    const value = (match[1] ? raw.slice(match.index + 2, match.index + match[0].length - 2) : match[2]).trim();
     if (value) yield { ref: { kind: match[1] ? 'wiki' : 'tag', value },
       start: match.index, end: match.index + match[0].length };
   }
@@ -20,7 +22,7 @@ function inlineSource(tokens: Token[]): string {
     if (token.type === 'text') return token.raw;
     if (token.type === 'strong' || token.type === 'em' || token.type === 'del') {
       const width = (token.raw.length - token.text.length) / 2;
-      return token.raw.slice(0, width) + inlineSource(token.tokens ?? []) + token.raw.slice(-width);
+      return ' '.repeat(width) + inlineSource(token.tokens ?? []) + ' '.repeat(width);
     }
     return '\0'.repeat(token.raw.length);
   }).join('');
@@ -29,7 +31,7 @@ function inlineSource(tokens: Token[]): string {
 export function localReferences(source: string): LocalReference[] {
   const found: LocalReference[] = [];
   const collect = (tokens: Token[]) => {
-    for (const { ref } of references(inlineSource(tokens))) found.push(ref);
+    for (const { ref } of references(tokens)) found.push(ref);
   };
   marked.walkTokens(safeMarkedLexer(source) ?? [], token => {
     if (token.type === 'table') {
@@ -81,7 +83,7 @@ export function clickedReference(event: MouseEvent): LocalReference | undefined 
     glyph.selectNodeContents(leaf);
     glyph.setEnd(node, at);
     const offset = sourceBoundary(offsetRuns(leaf, source, {}), glyph.toString().length, true);
-    for (const { ref, start, end } of references(inlineSource(Lexer.lexInline(source)))) {
+    for (const { ref, start, end } of references(Lexer.lexInline(source))) {
       if (start <= offset && offset < end) return ref;
     }
   }

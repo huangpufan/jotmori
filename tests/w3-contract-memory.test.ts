@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import bridge from '../src/bridge.ts?raw';
+import typesSource from '../src/types.ts?raw';
+import storeRust from '../crates/notes-core/src/store.rs?raw';
 import memoryScript from '../src-tauri/src/windows_memory.js?raw';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -41,6 +43,48 @@ it('registers a command in its defining Rust module for every bridge invoke', as
     expect(matches, name).toHaveLength(1);
     const declarations = (await source(matches[0][1])).matchAll(/#\[tauri::command(?:\([^\]]*\))?\]\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)\s*\(/g);
     expect(Array.from(declarations, match => match[1]), matches[0][0]).toContain(name);
+  }
+});
+
+it('matches every Request variant and wire field name between src/types.ts and notes-core::Request', () => {
+  const tsFile = ts.createSourceFile('types.ts', typesSource, ts.ScriptTarget.Latest, true);
+  const tsVariants = new Map<string, Set<string>>();
+  for (const stmt of tsFile.statements) {
+    if (!ts.isTypeAliasDeclaration(stmt) || stmt.name.text !== 'Request' || !ts.isUnionTypeNode(stmt.type)) continue;
+    for (const member of stmt.type.types) {
+      if (!ts.isTypeLiteralNode(member)) continue;
+      const types: string[] = [];
+      const fields = new Set<string>();
+      for (const prop of member.members) {
+        if (!ts.isPropertySignature(prop) || !ts.isIdentifier(prop.name)) continue;
+        if (prop.name.text === 'type' && prop.type) {
+          const collect = (n: ts.TypeNode) => {
+            if (ts.isLiteralTypeNode(n) && ts.isStringLiteral(n.literal)) types.push(n.literal.text);
+            else if (ts.isUnionTypeNode(n)) n.types.forEach(collect);
+          };
+          collect(prop.type);
+        } else {
+          fields.add(prop.name.text);
+        }
+      }
+      for (const tag of types) tsVariants.set(tag, fields);
+    }
+  }
+  const enumBody = storeRust.match(/pub enum Request\s*\{([\s\S]*?)\n\}/)?.[1];
+  expect(enumBody).toBeDefined();
+  const snake = (s: string) => s.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+  const rustVariants = new Map<string, Set<string>>();
+  for (const m of enumBody!.matchAll(/^\s{4}([A-Z]\w*)(?:\s*\{([\s\S]*?)\n\s{4}\})?,/gm)) {
+    const tag = snake(m[1]);
+    const fields = new Set<string>();
+    if (m[2]) {
+      for (const f of m[2].matchAll(/^\s{8}([a-z_][a-z0-9_]*)\s*:/gm)) fields.add(f[1]);
+    }
+    rustVariants.set(tag, fields);
+  }
+  expect([...tsVariants.keys()].sort()).toEqual([...rustVariants.keys()].sort());
+  for (const [tag, tsFields] of tsVariants) {
+    expect([...tsFields].sort(), `wire fields for Request::${tag}`).toEqual([...rustVariants.get(tag)!].sort());
   }
 });
 

@@ -157,13 +157,16 @@ describe('note identity and lifecycle boundaries', () => {
   it('a late restore response and its undo belong only to the originally requested note', async () => {
     const entered = gate(), reply = gate<Note>();
     const { app, sessions, data } = await mount(req => {
+      if (req.type === 'list_versions') return [];
       if (req.type === 'restore_version') { entered.resolve(); return reply.promise; }
     });
     const original = sessions.get('scratch')!;
     const other = sessions.getOrCreate(note('other'), data as Data, () => {});
+    await Reflect.get(app, 'history').openHistory();
     Reflect.set(app, 'selectedVersion', { note_id: 'scratch', id: 7 });
     const restore = Reflect.get(app, 'restoreVersion').call(app);
     await entered.promise;
+    expect(data).toHaveBeenCalledWith({ type: 'restore_version', id: 'scratch', version_id: 7, expected_revision: 1 });
     // Simulate loss of ownership outside the transition queue.
     Reflect.set(app, 'current', other);
     reply.resolve(note('scratch', 'restored', 2));

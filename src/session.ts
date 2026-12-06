@@ -12,14 +12,14 @@ export class NoteSession {
   t = defaultT;
   readonly history: EditHistory;
   private readonly metrics = new TextMetricsCache();
-  private readonly writerId = `s${++nextWriterSeq}-${Date.now().toString(36)}`;
+  readonly writerId = `s${++nextWriterSeq}-${Date.now().toString(36)}`;
   private dirtySnapshot = false;
   note: Note;
   selection: Selection;
   acknowledged: number;
   private saveFailure: string | typeof revisionConflict = '';
   get error() { return this.saveFailure === revisionConflict ? this.t('saveConflict') : this.saveFailure; }
-  get isConflict() { return this.saveFailure === revisionConflict || (typeof this.saveFailure === 'string' && this.saveFailure.includes('修订冲突')); }
+  get isConflict() { return this.saveFailure === revisionConflict || (typeof this.saveFailure === 'string' && /修订冲突|revision conflict/i.test(this.saveFailure)); }
   versionError = '';
   private selectionWrite: Promise<unknown> = Promise.resolve();
   private pending = new Set<Promise<void>>();

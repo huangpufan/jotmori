@@ -1,4 +1,4 @@
-import { isBackdropClick } from '../ui/dom';
+import { btn, el, isBackdropClick, on } from '../ui/dom';
 import { createI18n, reasonLabel, type ResolvedLocale } from '../i18n';
 import type { HistoryHit, SearchHit, SearchPaletteActions, TagSummary } from './types';
 
@@ -8,8 +8,7 @@ export function renderHighlightedSnippet(snippet: string, matchStart: number, ma
     result.append(snippet);
     return result;
   }
-  const mark = document.createElement('mark');
-  mark.textContent = snippet.slice(matchStart, matchEnd);
+  const mark = el('mark', { textContent: snippet.slice(matchStart, matchEnd) });
   result.append(snippet.slice(0, matchStart), mark, snippet.slice(matchEnd));
   return result;
 }
@@ -37,62 +36,44 @@ export function resolveSearchSelection(noteContent: string, hit: SourceMatch, cu
 }
 
 export function button(label: string, click: () => void) {
-  const el = document.createElement('button');
-  el.type = 'button';
-  el.textContent = label;
-  el.addEventListener('click', click);
-  return el;
+  const control = btn(label);
+  on(control, 'click', click);
+  return control;
 }
 
 let nextPalette = 0;
 
 /** Shared native modal, keyboard navigation, focus restoration and grid selection. */
 export class PaletteDialog {
-  readonly dialog = document.createElement('dialog');
-  readonly input = document.createElement('input');
-  readonly controls = document.createElement('div');
-  readonly list = document.createElement('div');
-  readonly status = document.createElement('p');
+  readonly dialog: HTMLDialogElement;
+  readonly input: HTMLInputElement;
+  readonly controls = el('div');
+  readonly list: HTMLDivElement;
+  readonly status = el('p', { className: 'panel-caption', role: 'status' });
   private rows: HTMLElement[] = [];
   private activate: (() => void)[] = [];
   private active = -1;
 
   constructor(root: HTMLElement, title: string, onInput: () => void, private onClose: () => void, closeLabel = createI18n('zh-CN').t('closeFind')) {
     const id = 'palette-' + ++nextPalette;
-    const header = document.createElement('div');
-    header.className = 'panel-header';
-    const heading = document.createElement('h1');
-    heading.id = id + '-title';
-    heading.textContent = title;
+    const heading = el('h1', { id: id + '-title', textContent: title });
     const close = button('×', () => this.close());
     close.setAttribute('aria-label', closeLabel);
-    header.append(heading, close);
-    const label = document.createElement('label');
-    label.className = 'search';
-    this.input.type = 'text';
-    this.input.placeholder = title;
-    this.input.autocomplete = 'off';
-    this.input.setAttribute('aria-label', title);
-    this.input.setAttribute('role', 'combobox');
-    this.input.setAttribute('aria-haspopup', 'grid');
-    this.input.setAttribute('aria-controls', id + '-results');
-    this.input.addEventListener('input', onInput);
-    label.append(this.input);
-    this.status.className = 'panel-caption';
-    this.status.setAttribute('role', 'status');
-    this.list.id = id + '-results';
-    this.list.className = 'note-list';
-    this.list.setAttribute('role', 'grid');
-    this.list.setAttribute('aria-label', title);
-    this.dialog.className = 'panel';
-    this.dialog.setAttribute('aria-labelledby', heading.id);
-    this.dialog.append(header, label, this.controls, this.status, this.list);
+    this.input = el('input', {
+      type: 'text', placeholder: title, autocomplete: 'off', role: 'combobox',
+      'aria-label': title, 'aria-haspopup': 'grid', 'aria-controls': id + '-results',
+    });
+    on(this.input, 'input', onInput);
+    this.list = el('div', { id: id + '-results', className: 'note-list', role: 'grid', 'aria-label': title });
+    this.dialog = el('dialog', { className: 'panel', 'aria-labelledby': heading.id },
+      el('div', { className: 'panel-header' }, heading, close),
+      el('label', { className: 'search' }, this.input), this.controls, this.status, this.list);
     root.append(this.dialog);
-    this.dialog.addEventListener('click', event => {
+    on(this.dialog, 'click', event => {
       if (isBackdropClick(event, this.dialog)) this.close();
     });
-    this.dialog.addEventListener('cancel', e => { e.preventDefault(); this.close(); });
-    this.dialog.addEventListener('keydown', event => {
+    on(this.dialog, 'cancel', e => { e.preventDefault(); this.close(); });
+    on(this.dialog, 'keydown', event => {
       if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
       if (event.key === 'Escape') this.close();
       else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
@@ -134,16 +115,10 @@ export class PaletteDialog {
   }
 
   addRow(contents: Node[], activate: () => void) {
-    const row = document.createElement('div');
     const index = this.rows.length;
-    row.id = this.list.id + '-' + index;
-    row.className = 'note-row';
-    row.setAttribute('role', 'row');
-    const cell = document.createElement('div');
-    cell.setAttribute('role', 'gridcell');
-    cell.append(...contents);
-    row.append(cell);
-    row.addEventListener('focusin', () => this.select(index));
+    const row = el('div', { id: this.list.id + '-' + index, className: 'note-row', role: 'row' },
+      el('div', { role: 'gridcell' }, ...contents));
+    on(row, 'focusin', () => this.select(index));
     this.rows.push(row);
     this.activate.push(activate);
     this.list.append(row);
@@ -169,10 +144,9 @@ const dateOptions = {
   year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
   second: '2-digit', fractionalSecondDigits: 3, hour12: false,
 } as const;
-const badgeFormats = {
-  'zh-CN': { i18n: createI18n('zh-CN'), date: new Intl.DateTimeFormat('zh-CN', dateOptions) },
-  'en-US': { i18n: createI18n('en-US'), date: new Intl.DateTimeFormat('en-US', dateOptions) },
-};
+const makeBadgeFormat = (locale: ResolvedLocale) =>
+  ({ i18n: createI18n(locale), date: new Intl.DateTimeFormat(locale, dateOptions) });
+const badgeFormats = { 'zh-CN': makeBadgeFormat('zh-CN'), 'en-US': makeBadgeFormat('en-US') };
 
 export function disappearanceBadge(hit: HistoryHit, locale: ResolvedLocale = 'zh-CN') {
   const { date, i18n: { t } } = badgeFormats[locale];
@@ -188,19 +162,14 @@ export function disappearanceBadge(hit: HistoryHit, locale: ResolvedLocale = 'zh
 }
 
 export function snippetNode(hit: HistoryHit | SearchHit, tag: 'p' | 'span' = 'p') {
-  const el = document.createElement(tag);
-  el.append(renderHighlightedSnippet(hit.snippet, hit.snippet_match_start, hit.snippet_match_end));
-  return el;
+  return el(tag, undefined, renderHighlightedSnippet(hit.snippet, hit.snippet_match_start, hit.snippet_match_end));
 }
 
 export function historyHitContent(hit: HistoryHit, locale: ResolvedLocale, titleText: string) {
-  const title = document.createElement('strong');
-  title.textContent = titleText;
+  const title = el('strong', { textContent: titleText });
   const snippet = snippetNode(hit);
   snippet.className = 'history-hit-snippet';
-  const badge = document.createElement('small');
-  badge.className = 'history-hit-badge';
-  badge.textContent = disappearanceBadge(hit, locale);
+  const badge = el('small', { className: 'history-hit-badge', textContent: disappearanceBadge(hit, locale) });
   return [title, snippet, badge];
 }
 
@@ -249,8 +218,7 @@ export class SearchPaletteController {
       this.filters();
     } catch (e) {
       if (!signal.aborted) {
-        const error = document.createElement('span');
-        error.textContent = this.i18n.t('tagsFailed', { error: String(e) });
+        const error = el('span', { textContent: this.i18n.t('tagsFailed', { error: String(e) }) });
         this.view.controls.append(error);
       }
     }
@@ -290,35 +258,36 @@ export class SearchPaletteController {
   }
 
   private async refresh() {
+    const { view, i18n } = this;
     this.request?.abort();
     const { signal } = this.request = new AbortController();
-    const query = this.view.input.value;
-    this.view.clear();
+    const query = view.input.value;
+    view.clear();
     if (this.history && !query) {
-      this.view.status.textContent = this.i18n.t('historySearchPlaceholder');
+      view.status.textContent = i18n.t('historySearchPlaceholder');
       return;
     }
-    this.view.status.textContent = this.i18n.t('searching');
+    view.status.textContent = i18n.t('searching');
     try {
       if (this.history) {
         const result = await this.actions.searchHistory(query, this.limit, signal);
         if (signal.aborted) return;
-        this.view.status.textContent = result.cancelled ? this.i18n.t('searchCancelled') : result.hits.length ? '' : this.i18n.t('noMatchingVersions');
+        view.status.textContent = result.cancelled ? i18n.t('searchCancelled') : result.hits.length ? '' : i18n.t('noMatchingVersions');
         for (const hit of result.hits) this.historyRow(hit, signal);
       } else {
         const hits = await this.actions.searchNotes({
           query, deleted: this.deleted, tag: this.tag, starred_only: this.starred, limit: this.limit,
         }, signal);
         if (signal.aborted) return;
-        this.view.status.textContent = hits.length ? '' : this.i18n.t('noMatchingNotes');
+        view.status.textContent = hits.length ? '' : i18n.t('noMatchingNotes');
         for (const hit of hits) this.noteRow(hit, query, signal);
         if (query && !hits.length) {
-          const cta = button(this.i18n.t('historyRecoveryCta'), () => this.toggleHistory());
-          this.view.addRow([cta], () => cta.click());
+          const cta = button(i18n.t('historyRecoveryCta'), () => this.toggleHistory());
+          view.addRow([cta], () => cta.click());
         }
       }
     } catch (e) {
-      if (!signal.aborted) this.view.status.textContent = this.i18n.t('searchFailed', { error: String(e) });
+      if (!signal.aborted) view.status.textContent = i18n.t('searchFailed', { error: String(e) });
     }
   }
 
@@ -343,8 +312,7 @@ export class SearchPaletteController {
       noteId: hit.id, expectedRevision: hit.revision,
       selection: { start: hit.match_start_utf16, end: hit.match_end_utf16 }, query,
     }), signal, true);
-    const preview = query ? snippetNode(hit) : document.createElement('p');
-    if (!query) preview.textContent = hit.display_preview;
+    const preview = query ? snippetNode(hit) : el('p', { textContent: hit.display_preview });
     open.append(preview);
     this.view.addRow([open], () => open.click());
   }

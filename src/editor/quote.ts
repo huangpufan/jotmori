@@ -1,3 +1,6 @@
+import { element, setLabel } from './dom';
+import { nextColumn } from './prefix';
+import { lineStart } from './line-ops';
 import { translate } from '../i18n';
 import type { Token, Tokens } from 'marked';
 import type { Mark } from './types';
@@ -8,11 +11,9 @@ type MarkBlock = (wrapper: HTMLElement, token: Token, mark: Mark) => void;
 
 // A source blank line owns its whitespace, excluding either adjacent newline.
 export function blankLine(text: string, start: number, mark: Mark) {
-  const line = document.createElement('div');
-  line.className = 'markdown-blank-line';
-  line.textContent = text;
+  const line = element('div', 'markdown-blank-line', text);
   mark(line, start, start + text.length);
-  line.setAttribute('aria-label', translate(document.documentElement.lang === 'en-US' ? 'en-US' : 'zh-CN', 'editBlankLine'));
+  setLabel(line, translate(document.documentElement.lang === 'en-US' ? 'en-US' : 'zh-CN', 'editBlankLine'));
   return line;
 }
 
@@ -65,7 +66,7 @@ export function markInlineLines(target: HTMLElement, source: Line[], mark: Mark,
         const tail = fragment.lastChild;
         const after = trailing && tail instanceof Text && tail.data.endsWith(trailing) ? trailing : '';
         if (after && tail instanceof Text) tail.deleteData(tail.length - after.length, after.length);
-        const span = document.createElement('span');
+        const span = element('span');
         span.append(fragment); mark(span, start, start + text.length);
         nodes.push(span);
         if (after) nodes.push(document.createTextNode(after));
@@ -76,8 +77,7 @@ export function markInlineLines(target: HTMLElement, source: Line[], mark: Mark,
     }
     if (displayed.length === source.length) {
       target.replaceChildren(...source.map((line, i) => {
-        const span = document.createElement('span');
-        span.className = 'markdown-line';
+        const span = element('span', 'markdown-line');
         span.append(displayed[i]);
         mark(span, line.start, line.start + line.text.length);
         return span;
@@ -111,7 +111,7 @@ export function containerOffsets(raw: string, body: string, prefix: (line: strin
       const columns = [0];
       for (let i = 0; i < at; i++) {
         const col = columns[i];
-        columns.push(col + (line[i] === '\t' ? 4 - col % 4 : 1));
+        columns.push(nextColumn(col, line[i]));
       }
       // Nonliteral indentation in Marked's child source is expanded to spaces.
       let i = min;
@@ -128,15 +128,11 @@ export function containerOffsets(raw: string, body: string, prefix: (line: strin
 
 // The parser strips outer containers before lexing a fence. Recover their
 // continuation spelling from the physical opening line, including fence indent.
-export function fenceContinuation(source: string, body: number, delimiter: string) {
-  const lineStart = (at: number) => {
-    while (at > 0 && source[at - 1] !== '\n' && source[at - 1] !== '\r') at--;
-    return at;
-  };
-  const row = lineStart(body);
-  if (!row) return '';
-  const end = row - (source.slice(row - 2, row) === '\r\n' ? 2 : 1);
-  const opening = source.slice(lineStart(end), end);
+export function fenceContinuation(source: string, body: number, delimiter: string, onOpening = false) {
+  const row = lineStart(source, body);
+  if (!row && !onOpening) return '';
+  const end = onOpening ? body : row - (source.slice(row - 2, row) === '\r\n' ? 2 : 1);
+  const opening = source.slice(lineStart(source, end), end);
   const fence = opening.indexOf(delimiter);
   return opening.slice(0, Math.max(0, fence))
     .replace(/(?:[-+*]|\d+[.)])(?=[ \t])/g, marker => ' '.repeat(marker.length));
@@ -156,7 +152,7 @@ export function consumeRawBlock(children: HTMLElement[], html: string) {
 }
 
 export function markChildBlock(target: HTMLElement, token: Token, mark: Mark, markBlock: MarkBlock) {
-  const wrapper = document.createElement('div');
+  const wrapper = element('div');
   target.replaceWith(wrapper);
   wrapper.append(target);
   markBlock(wrapper, token, mark);
@@ -180,9 +176,11 @@ export function markQuote(quote: HTMLElement, token: Tokens.Blockquote, mark: Ma
   };
   for (const child of token.tokens) {
     if (child.type === 'space') continue;
-    const at = body.indexOf(child.raw, cursor);
+    // The list lexer may append a synthetic newline after trimming marker padding.
+    const physical = child.type === 'list' ? child.raw.trimEnd() : child.raw;
+    const at = body.indexOf(physical, cursor);
     if (at < 0) continue;
-    cursor = at + child.raw.length;
+    cursor = at + physical.length;
     const selector = blockSelectors[child.type];
     const index = selector ? children.findIndex(el => el.matches(selector)) : -1;
     const target = index >= 0 ? children.splice(0, index + 1)[index] : undefined;

@@ -147,8 +147,7 @@ export class CaretGeometry {
     const mirror = this.mirror;
     if (key !== this.styleKey) {
       this.styleKey = key;
-      for (const property of ['font', 'line-height', 'letter-spacing', 'white-space', 'overflow-wrap',
-        'word-break', 'text-indent', 'tab-size', 'padding', 'border', 'box-sizing', 'direction']) {
+      for (const property of 'font line-height letter-spacing white-space overflow-wrap word-break text-indent tab-size padding border box-sizing direction'.split(' ')) {
         mirror.style.setProperty(property, style.getPropertyValue(property));
       }
       mirror.style.width = field.width + 'px';
@@ -192,19 +191,19 @@ export class CaretGeometry {
     }
   }
   trackSelectionDrag(down: PointerEvent) {
+    const { preview, input } = this.tree;
     const target = down.target;
     // Chromium treats a drag starting on a link as a URL drag even in reading mode.
     const fromLink = target instanceof Element && target.closest('a');
     if ((this.editor.mode !== 'local' && !(this.editor.mode === 'reading' && fromLink)) || down.button !== 0 || !down.isPrimary || down.pointerType === 'touch' || down.shiftKey ||
-        this.editor.composing || this.tree.input.readOnly || this.tree.input.disabled || !(target instanceof Element) || target.closest('button')) return;
-    const fromInput = target === this.tree.input;
+        this.editor.composing || input.readOnly || input.disabled || !(target instanceof Element) || target.closest('button')) return;
+    const fromInput = target === input;
     let source: number | undefined;
     if (!fromInput) {
       const leaf = target.closest<HTMLElement>('.markdown-leaf');
       if (!leaf || !this.tree.ranges.has(leaf)) return;
       const range = this.tree.ranges.get(leaf)!;
-      const shift = this.editor.leafShift(leaf, range.start);
-      source = range.start + shift + this.bridge.clickedOffset(leaf, range.source, down);
+      source = range.start + this.editor.leafShift(leaf, range.start) + this.bridge.clickedOffset(leaf, range.source, down);
     }
 
     // A textarea selection cannot cross into another DOM node. Leave native
@@ -212,57 +211,55 @@ export class CaretGeometry {
     let generation = this.tree.generation;
     let anchor: ReturnType<SelectionBridge['renderedPoint']>;
     let x = down.clientX, y = down.clientY, frame = 0;
+    const drag = new AbortController();
     const update = () => {
-      const rect = this.tree.preview.getBoundingClientRect();
+      const rect = preview.getBoundingClientRect();
       const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(value, max));
       const end = document.caretRangeFromPoint(clamp(x, rect.left + 2, rect.right - 2), clamp(y, rect.top + 2, rect.bottom - 2));
-      if (anchor && end && this.tree.preview.contains(end.startContainer)) {
+      if (anchor && end && preview.contains(end.startContainer)) {
         window.getSelection()?.setBaseAndExtent(anchor.node, anchor.offset, end.startContainer, end.startOffset);
       }
     };
     const scroll = () => {
       frame = 0;
       if (!anchor?.node.isConnected || generation !== this.tree.generation) { finish(); return; }
-      const rect = this.tree.preview.getBoundingClientRect();
+      const rect = preview.getBoundingClientRect();
       const distance = y < rect.top + 16 ? y - rect.top - 16 : Math.max(0, y - rect.bottom + 16);
-      const before = this.tree.preview.scrollTop;
-      this.tree.preview.scrollTop += Math.max(-24, Math.min(24, distance));
+      const before = preview.scrollTop;
+      preview.scrollTop += Math.max(-24, Math.min(24, distance));
       update();
-      if (this.tree.preview.scrollTop !== before) frame = requestAnimationFrame(scroll);
+      if (preview.scrollTop !== before) frame = requestAnimationFrame(scroll);
     };
     const move = (event: PointerEvent) => {
       if (event.pointerId !== down.pointerId) return;
-      if (!event.buttons || generation !== this.tree.generation || this.tree.input.readOnly || this.editor.composing) { finish(); return; }
+      if (!event.buttons || generation !== this.tree.generation || input.readOnly || this.editor.composing) { finish(); return; }
       x = event.clientX; y = event.clientY;
       // Read after the browser placed the initial caret, before its first drag update.
       source ??= this.editor.getSelection().start;
       if (!anchor) {
         if (Math.hypot(x - down.clientX, y - down.clientY) < 4) return;
-        if (fromInput && document.elementFromPoint(x, y) === this.tree.input) return;
-        this.tree.preview.setPointerCapture(down.pointerId);
+        if (fromInput && document.elementFromPoint(x, y) === input) return;
+        preview.setPointerCapture(down.pointerId);
         if (this.editor.mode !== 'reading') this.editor.render();
         generation = this.tree.generation;
         anchor = this.bridge.renderedPoint(source);
         if (!anchor) { finish(); return; }
-        this.tree.preview.focus({ preventScroll: true });
+        preview.focus({ preventScroll: true });
       }
       event.preventDefault();
       update();
       if (!frame) frame = requestAnimationFrame(scroll);
     };
     const finish = () => {
-      if (this.tree.preview.hasPointerCapture(down.pointerId)) this.tree.preview.releasePointerCapture(down.pointerId);
-      window.removeEventListener('pointermove', move, true);
-      window.removeEventListener('pointerup', finish, true);
-      window.removeEventListener('blur', finish);
-      window.removeEventListener('pointercancel', finish);
+      if (preview.hasPointerCapture(down.pointerId)) preview.releasePointerCapture(down.pointerId);
       cancelAnimationFrame(frame);
+      drag.abort();
       this.signal.removeEventListener('abort', finish);
     };
     this.signal.addEventListener('abort', finish, { once: true });
-    window.addEventListener('pointermove', move, true);
-    window.addEventListener('pointerup', finish, true);
-    window.addEventListener('blur', finish);
-    window.addEventListener('pointercancel', finish);
+    window.addEventListener('pointermove', move, { capture: true, signal: drag.signal });
+    window.addEventListener('pointerup', finish, { capture: true, signal: drag.signal });
+    window.addEventListener('blur', finish, { signal: drag.signal });
+    window.addEventListener('pointercancel', finish, { signal: drag.signal });
   }
 }

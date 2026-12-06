@@ -7,8 +7,8 @@
 @media (forced-colors: active) {
   button { border: 1px solid ButtonBorder; }
   dialog, dialog.panel, .note-window, .diff-view, .status-dot { border: 1px solid CanvasText; }
-  .note-row.selected, .note-row[aria-selected="true"], .version-row[aria-pressed="true"],
-  .theme-options label:has(input:checked), #pin[aria-pressed="true"], .filter-chip[aria-pressed="true"] {
+  .history-hit[aria-selected="true"], .note-row.selected, .note-row[aria-selected="true"], .version-row[aria-pressed="true"],
+  .theme-options label:has(input:checked), #pin[aria-pressed="true"], #star[aria-pressed="true"], .filter-chip[aria-pressed="true"] {
     border: 1px solid CanvasText;
     outline: 1px solid Highlight;
     outline-offset: -3px;

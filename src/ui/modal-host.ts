@@ -1,5 +1,5 @@
 import type { CommandPalette } from '../search/commands';
-import { $, isBackdropClick } from './dom';
+import { $, isBackdropClick, on } from './dom';
 
 export class ModalHost {
   readonly panel = $<HTMLDialogElement>('#panel');
@@ -10,19 +10,20 @@ export class ModalHost {
 
   constructor(private commands: CommandPalette, focus: () => void, signal: AbortSignal) {
     $('#panel-close').onclick = () => this.closePanel();
+    const opts = { signal };
     for (const dialog of [this.menu, this.panel]) {
-      dialog.addEventListener('click', event => {
+      on(dialog, 'click', event => {
         if (!isBackdropClick(event, dialog)) return;
         if (dialog === this.panel) this.closePanel();
         else dialog.close();
-      }, { signal });
-      dialog.addEventListener('cancel', event => {
+      }, opts);
+      on(dialog, 'cancel', event => {
         if (dialog === this.panel) { event.preventDefault(); this.closePanel(); }
-      }, { signal });
-      dialog.addEventListener('close', () => {
+      }, opts);
+      on(dialog, 'close', () => {
         if (dialog === this.panel && !dialog.open && this.mode) this.closePanel();
         if (!this.isOpen()) focus();
-      }, { signal });
+      }, opts);
     }
   }
 
@@ -41,6 +42,7 @@ export class ModalHost {
   onPanelClose(cleanup: () => void) { this.panelCleanups.push(cleanup); }
 
   private cleanupPanel() {
+    $('#panel-notice').replaceChildren();
     this.generation++;
     for (const fn of this.panelCleanups) {
       try { fn(); } catch { /* ignore */ }

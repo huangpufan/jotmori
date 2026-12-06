@@ -2,32 +2,33 @@ import { checkpointOrSaveSelection, type NoteActions } from '../shell/note-actio
 import type { NoteSession } from '../session';
 import type { Note, ImportConflictPolicy, ImportInput, ImportReport, IntegrityReport, VacuumReport } from '../types';
 import type { ModalHost } from '../ui/modal-host';
-import { $ } from '../ui/dom';
+import { $, on } from '../ui/dom';
 
 export class MaintenanceService {
+  private pendingScratchpad = new Map<string, Note>();
   private capturedScratchpad?: string;
 
   constructor(private actions: NoteActions, private host: ModalHost, private syncEditor: (session: NoteSession) => void) {}
 
   bindImport(signal: AbortSignal) {
-    $('#export-markdown').addEventListener('click', () => {
+    on($('#export-markdown'), 'click', () => {
       this.host.menu.close();
       void this.runExportMarkdown();
     }, { signal });
     const fileInput = $('#import-file-input') as HTMLInputElement;
-    fileInput.addEventListener('change', () => {
+    on(fileInput, 'change', () => {
       const files = Array.from(fileInput.files ?? []);
       fileInput.value = '';
       const policy = this.host.mode === 'settings' && this.host.panel.open
-        ? document.querySelector<HTMLSelectElement>('#import-policy')?.value : undefined;
+        ? $<HTMLSelectElement>('#import-policy', this.host.panel)?.value : undefined;
       if (files.length) void this.importFileObjects(files,
         policy === 'skip_duplicate' || policy === 'overwrite_by_title' ? policy : 'create_new');
     }, { signal });
     const writing = $('.writing');
-    writing.addEventListener('dragover', e => {
+    on(writing, 'dragover', e => {
       if (e.dataTransfer?.types.includes('Files')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; }
     }, { signal });
-    writing.addEventListener('drop', e => {
+    on(writing, 'drop', e => {
       const files = Array.from(e.dataTransfer?.files ?? []).filter(f => /\.(md|txt)$/i.test(f.name) || f.type.startsWith('text/'));
       if (!files.length) return;
       e.preventDefault();
@@ -43,51 +44,56 @@ export class MaintenanceService {
     }
   }
 
+  private pathNotice(message: string, path: string) {
+    this.actions.notice(message, {
+      label: this.actions.i18n.t('copyPath'),
+      run: () => navigator.clipboard.writeText(path),
+    });
+  }
+
+  private runIo(fail: (error: string) => string, flush: boolean, task: () => Promise<void>) {
+    return this.actions.perform(async () => {
+      if (flush) await this.flushCurrentEdits();
+      try { await task(); }
+      catch (error) { throw new Error(fail(String(error))); }
+    });
+  }
+
   async runHotBackup() {
-    const t = this.actions.i18n.t;
+    const { actions } = this, t = actions.i18n.t;
     await this.actions.perform(async () => {
-      if (!this.actions.bridge.hotBackup) throw new Error(t('backupFailed', { error: 'unavailable' }));
+      if (!actions.bridge.hotBackup) throw new Error(t('backupFailed', { error: 'unavailable' }));
       await this.flushCurrentEdits();
       try {
-        const rep = await this.actions.bridge.hotBackup();
-        this.actions.notice(`${t('backupSuccess', { path: rep.path })} (${(rep.bytes / 1024).toFixed(1)} KB, SHA-256 ${rep.sha256.slice(0, 12)}…)`);
+        const rep = await actions.bridge.hotBackup();
+        this.pathNotice(`${t('backupSuccess', { path: rep.path })} (${(rep.bytes / 1024).toFixed(1)} KB, SHA-256 ${rep.sha256.slice(0, 12)}…)`, rep.path);
       } catch (error) { throw new Error(t('backupFailed', { error: String(error) })); }
     });
   }
 
   async restoreBackup(path: string) {
-    const t = this.actions.i18n.t;
-    await this.actions.perform(async () => {
-      if (!this.actions.bridge.restoreBackup) return;
-      try {
-        const report = await this.actions.bridge.restoreBackup(path);
-        this.actions.notice(t('backupRestored', { path: report.db_path, count: report.notes_count, sha: report.sha256 }));
-      } catch (error) { throw new Error(t('backupRestoreFailed', { error: String(error) })); }
+    const { actions } = this, t = actions.i18n.t;
+    if (actions.bridge.restoreBackup) await this.runIo(error => t('backupRestoreFailed', { error }), false, async () => {
+      const report = await actions.bridge.restoreBackup!(path);
+      actions.notice(t('backupRestored', { path: report.db_path, count: report.notes_count, sha: report.sha256 }));
     });
   }
 
   async runExportMarkdown() {
-    const t = this.actions.i18n.t;
-    await this.actions.perform(async () => {
-      if (!this.actions.current || !this.actions.bridge.exportNoteMarkdown) return;
-      await this.flushCurrentEdits();
-      try {
-        const rep = await this.actions.bridge.exportNoteMarkdown(this.actions.current.note.id);
-        this.actions.notice(t('exportSuccess', { path: rep.path }));
-      } catch (error) { throw new Error(t('exportFailed', { error: String(error) })); }
+    const { actions } = this, t = actions.i18n.t;
+    if (actions.current && actions.bridge.exportNoteMarkdown) await this.runIo(error => t('exportFailed', { error }), true, async () => {
+      if (!actions.current) return;
+      const rep = await actions.bridge.exportNoteMarkdown!(actions.current.note.id);
+      this.pathNotice(t('exportSuccess', { path: rep.path }), rep.path);
     });
   }
 
-  async runExportZip() {
-    const t = this.actions.i18n.t;
-    await this.actions.perform(async () => {
-      if (!this.actions.bridge.exportAllZip) return;
-      await this.flushCurrentEdits();
-      try {
-        await this.actions.sessions.checkpointDirty('history');
-        const rep = await this.actions.bridge.exportAllZip(true);
-        this.actions.notice(`${t('exportSuccess', { path: rep.path })} (${rep.notes_count})`);
-      } catch (error) { throw new Error(t('exportFailed', { error: String(error) })); }
+  async runExportZip(includeDeleted = false) {
+    const { actions } = this, t = actions.i18n.t;
+    if (actions.bridge.exportAllZip) await this.runIo(error => t('exportFailed', { error }), true, async () => {
+      await actions.sessions.checkpointDirty('history');
+      const rep = await actions.bridge.exportAllZip!(includeDeleted);
+      this.pathNotice(`${t('exportSuccess', { path: rep.path })} (${rep.notes_count})`, rep.path);
     });
   }
 
@@ -99,42 +105,52 @@ export class MaintenanceService {
 
   receiveScratchpad(updated: Note) {
     this.capturedScratchpad = updated.id;
-    if (this.actions.current?.note.id !== updated.id) {
-      if (!this.actions.sessions.get(updated.id)?.needsCheckpoint) this.actions.sessions.delete(updated.id);
+    const session = this.actions.current?.note.id === updated.id ? this.actions.current : this.actions.sessions.get(updated.id);
+    if (session && updated.revision <= session.acknowledged) return;
+    const previous = this.pendingScratchpad.get(updated.id);
+    if (!previous || updated.revision > previous.revision) this.pendingScratchpad.set(updated.id, updated);
+    if (session) this.reconcileScratchpad(session);
+  }
+
+  reconcileScratchpad(session: NoteSession) {
+    const update = this.pendingScratchpad.get(session.note.id);
+    if (!update) return;
+    const active = session === this.actions.current;
+    if (update.revision > session.acknowledged && (!session.saved || (active && this.actions.composing))) {
+      if (active) this.actions.notice(this.actions.i18n.t('scratchpadUpdatedWhileEditing'));
       return;
     }
-    if (!this.actions.current.saved || this.actions.composing) {
-      this.actions.notice(this.actions.i18n.t('scratchpadUpdatedWhileEditing'));
-      return;
-    }
-    if (updated.revision <= this.actions.current.note.revision) return;
-    this.actions.current.acceptRestored(updated);
-    this.syncEditor(this.actions.current);
+    this.pendingScratchpad.delete(update.id);
+    if (update.revision <= session.note.revision) return;
+    session.acceptRestored(update, true);
+    if (active) this.syncEditor(session);
   }
 
   async runCaptureClipboard() {
-    await this.actions.perform(async () => {
-      if (!this.actions.bridge.captureClipboard) return;
+    const { actions } = this;
+    await actions.perform(async () => {
+      if (!actions.bridge.captureClipboard) return;
       await this.flushCurrentEdits();
-      const res = await this.actions.bridge.captureClipboard();
+      const res = await actions.bridge.captureClipboard();
       this.receiveScratchpad(res.note);
-      if (this.actions.current?.note.id !== res.note.id || (this.actions.current.saved && !this.actions.composing)) {
-        this.actions.notice(this.actions.i18n.t('checkpointSaved'));
+      if (actions.current?.note.id !== res.note.id || (actions.current.saved && !actions.composing)) {
+        actions.notice(actions.i18n.t('checkpointSaved'));
       }
     });
   }
 
   async importFileObjects(files: File[], policy: ImportConflictPolicy) {
-    const t = this.actions.i18n.t;
-    await this.actions.perform(async () => {
+    const { actions } = this;
+    const t = actions.i18n.t;
+    await actions.perform(async () => {
       let report: ImportReport;
       try {
         const inputs: ImportInput[] = await Promise.all(
           files.map(async file => ({ filename: file.name, content: await file.text() })),
         );
-        if (this.actions.current) await checkpointOrSaveSelection(this.actions.current, 'switch');
-        if (policy === 'overwrite_by_title') await this.actions.sessions.checkpointDirty('switch');
-        report = await this.actions.bridge.data<ImportReport>({ type: 'import_files', files: inputs, policy });
+        if (actions.current) await checkpointOrSaveSelection(actions.current, 'switch');
+        if (policy === 'overwrite_by_title') await actions.sessions.checkpointDirty('switch');
+        report = await actions.bridge.data<ImportReport>({ type: 'import_files', files: inputs, policy });
       } catch (error) {
         throw new Error(t('importFailed', { error: String(error) }));
       }
@@ -144,22 +160,22 @@ export class MaintenanceService {
         if (policy === 'overwrite_by_title') {
           for (const other of new Set(report.imported_ids.slice(1))) {
             if (other === id) continue;
-            const active = this.actions.current;
+            const active = actions.current;
             if (other === active?.note.id) {
-              active.acceptRestored(await this.actions.bridge.data<Note>({ type: 'get_note', id: other }));
+              active.acceptRestored(await actions.bridge.data<Note>({ type: 'get_note', id: other }));
               this.syncEditor(active);
-            } else this.actions.sessions.delete(other);
+            } else actions.sessions.delete(other);
           }
         }
-        const note = await this.actions.bridge.data<Note>({ type: 'get_note', id });
-        await this.actions.bridge.data({ type: 'set_active', id });
+        const note = await actions.bridge.data<Note>({ type: 'get_note', id });
+        await actions.bridge.data({ type: 'set_active', id });
         this.host.closeAll();
-        this.actions.activate(note);
+        actions.activate(note);
       }
       const conflicts = report.skipped || report.overwritten ? ' · ' + t('importConflicts', {
         skipped: report.skipped, overwritten: report.overwritten,
       }) : '';
-      this.actions.notice(t('importSuccess', { count: report.imported_ids.length }) + conflicts);
+      actions.notice(t('importSuccess', { count: report.imported_ids.length }) + conflicts);
     });
   }
 
@@ -167,7 +183,7 @@ export class MaintenanceService {
     const currentPanel = this.host.panelScope();
     await this.actions.perform(async () => {
       const report = await this.actions.bridge.data<IntegrityReport & { ok?: boolean; quick_check_ok?: boolean }>({ type: 'integrity_check' });
-      const result = currentPanel() && $('#maintenance-result');
+      const result = currentPanel() && $('#maintenance-result', this.host.panel);
       if (!result) return;
       // Older hosts return the raw PRAGMA text and FK flag only.
       const quick = report.quick_check === 'ok';
@@ -181,7 +197,7 @@ export class MaintenanceService {
     await this.actions.perform(async () => {
       await this.flushCurrentEdits();
       const rep = await this.actions.bridge.data<VacuumReport>({ type: 'vacuum' });
-      const result = currentPanel() && $('#maintenance-result');
+      const result = currentPanel() && $('#maintenance-result', this.host.panel);
       if (!result) return;
       result.textContent = `${this.actions.i18n.t('vacuumSuccess')} (${(rep.before_bytes / 1024).toFixed(1)} KB -> ${(rep.after_bytes / 1024).toFixed(1)} KB)`;
     });

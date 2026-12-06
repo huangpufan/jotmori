@@ -1,4 +1,5 @@
 import { createI18n } from '../i18n';
+import { on } from '../ui/dom';
 
 export interface ShortcutKeyLike {
   key: string;
@@ -16,18 +17,10 @@ type ShortcutResult =
   | { status: 'invalid'; reason: 'missing_modifier' | 'unsupported_key' }
   | { status: 'ok'; shortcut: string };
 
-const modifierKeys = new Set(['Control', 'Alt', 'Shift', 'Meta', 'OS', 'AltGraph']);
-const namedCodes = new Set([
-  'Space', 'Enter', 'Escape', 'Tab', 'Backspace', 'Delete', 'Insert',
-  'Home', 'End', 'PageUp', 'PageDown', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
-  'Minus', 'Equal', 'BracketLeft', 'BracketRight', 'Backslash', 'Semicolon', 'Quote',
-  'Backquote', 'Comma', 'Period', 'Slash',
-]);
-const keyCodes = new Map(Object.entries({
-  ' ': 'Space', '-': 'Minus', '=': 'Equal', '[': 'BracketLeft', ']': 'BracketRight',
-  '\\': 'Backslash', ';': 'Semicolon', "'": 'Quote', '`': 'Backquote', ',': 'Comma',
-  '.': 'Period', '/': 'Slash',
-}));
+const modifierKeys = new Set('Control Alt Shift Meta OS AltGraph'.split(' '));
+const keyMapNames = 'Space Minus Equal BracketLeft BracketRight Backslash Semicolon Quote Backquote Comma Period Slash'.split(' ');
+const namedCodes = new Set([...keyMapNames, ...'Enter Escape Tab Backspace Delete Insert Home End PageUp PageDown ArrowLeft ArrowRight ArrowUp ArrowDown'.split(' ')]);
+const keyCodes = new Map(Array.from(" -=[]\\;'`,./", (ch, i) => [ch, keyMapNames[i]]));
 
 function modifiers(e: ShortcutKeyLike): string[] {
   const held = [];
@@ -130,28 +123,12 @@ export function mountShortcutRecorder({ control, initialShortcut, apply, status,
     }
   }
 
-  const options = { signal: listeners.signal };
-  control.addEventListener('click', (event) => {
-    event.preventDefault();
-    start();
-  }, options);
-  control.addEventListener('blur', () => {
-    capturedKey = undefined;
-    cancel();
-  }, options);
   function keydown(e: KeyboardEvent) {
     const physicalKey = e.code || e.key;
     // Registration can finish before keyup. Held Ctrl+N must not leak into New note.
-    if (e.repeat && capturedKey === physicalKey) {
-      e.preventDefault();
-      e.stopPropagation();
-      return;
-    }
+    if (e.repeat && capturedKey === physicalKey) { e.preventDefault(); e.stopPropagation(); return; }
     if (phase === 'idle') {
-      if (input && !e.repeat && !isImeEvent(e) && (e.key === 'Enter' || e.key === ' ')) {
-        e.preventDefault();
-        start();
-      }
+      if (input && !e.repeat && !isImeEvent(e) && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); start(); }
       return;
     }
     e.stopPropagation();
@@ -160,20 +137,17 @@ export function mountShortcutRecorder({ control, initialShortcut, apply, status,
     e.preventDefault();
     if (phase === 'applying' || e.repeat) return;
     const result = formatShortcutFromEvent(e);
-    switch (result.status) {
-      case 'ignore': preview(modifiers(e).join('+') || t('shortcutRecording')); break;
-      case 'cancel': cancel(); break;
-      case 'invalid': status.textContent = t(`shortcut.${result.reason}`); break;
-      case 'ok':
-        capturedKey = physicalKey;
-        void register(result.shortcut);
-        break;
-    }
+    if (result.status === 'ignore') preview(modifiers(e).join('+') || t('shortcutRecording'));
+    else if (result.status === 'cancel') cancel();
+    else if (result.status === 'invalid') status.textContent = t(result.reason === 'missing_modifier' ? 'shortcut.missing_modifier' : 'shortcut.unsupported_key');
+    else if (result.status === 'ok') { capturedKey = physicalKey; void register(result.shortcut); }
   }
-  // The union of button and input overloads would otherwise erase the event type.
+  const options = { signal: listeners.signal };
   const target: HTMLElement = control;
-  target.addEventListener('keydown', keydown, options);
-  target.addEventListener('keyup', e => {
+  on(target, 'click', event => { event.preventDefault(); start(); }, options);
+  on(target, 'blur', () => { capturedKey = undefined; cancel(); }, options);
+  on(target, 'keydown', keydown, options);
+  on(target, 'keyup', e => {
     if (capturedKey === (e.code || e.key)) capturedKey = undefined;
     if (phase === 'recording' && modifierKeys.has(e.key)) {
       preview(modifiers(e).join('+') || t('shortcutRecording'));

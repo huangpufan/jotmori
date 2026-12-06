@@ -1,4 +1,9 @@
 @media (forced-colors: none) {
+  :root:is([data-paper="warm"], [data-paper="sage"], [data-paper="slate"]) {
+    --hover: color-mix(in srgb, var(--ink) 7%, var(--paper));
+    --danger: light-dark(#a43c3e, #f49c9b);
+    --line: color-mix(in srgb, var(--ink) 12%, var(--paper));
+  }
   :root[data-paper="warm"] { --paper: light-dark(#faf5eb, #28251f); }
   :root[data-paper="sage"] { --paper: light-dark(#f0f5ee, #202721); }
   :root[data-paper="slate"] { --paper: light-dark(#eff3f7, #20262d); }

@@ -1,4 +1,5 @@
-import { Lexer, marked, Tokenizer, type Links, type Token, type TokensList } from 'marked';
+import { ContainerPrefix, matchFence, maxContainerDepth, validFenceOpening } from './prefix';
+import { Lexer, marked, Tokenizer, type Renderer, type Links, type Token, type TokensList } from 'marked';
 
 type Gap = { start: number; end: number };
 // A document's reference table already travels with every source-to-caret
@@ -75,7 +76,21 @@ function destination(raw: string, tokenizer: Tokenizer) {
   });
 }
 
-marked.use({ hooks: {
+// Container lexing strips the last physical newline. Supply it only to the
+// HTML renderer, keeping the lexer tree available for physical source mapping.
+function containerHTML(renderer: Renderer, tokens: Token[]) {
+  const html = renderer.parser.parse(tokens);
+  return tokens.at(-1)?.type === 'html' && !html.endsWith('\n') ? html + '\n' : html;
+}
+
+marked.use({ renderer: {
+  blockquote({ tokens }) {
+    return '<blockquote>\n' + containerHTML(this, tokens) + '</blockquote>\n';
+  },
+  listitem({ tokens }) {
+    return (tokens[0]?.type === 'html' ? '<li>\n' : '<li>') + containerHTML(this, tokens) + '</li>\n';
+  },
+}, hooks: {
   provideLexer(block) {
     return (block ?? this.block) ? marked.lexer : Lexer.lexInline;
   },
@@ -98,16 +113,14 @@ marked.use({ hooks: {
 // Marked re-lexes a dedented copy at each container level and searches the
 // remaining inline text for closing emphasis delimiters. Bound those two
 // shapes before entering the synchronous lexer on the WebView thread.
-const maxDepth = 32;
 const maxOpeners = 128;
 
 export function exceedsPreviewBudget(source: string) {
-  if (source.length < maxDepth) return false;
+  if (source.length < maxContainerDepth) return false;
   // A quote consumes a marker on every fenced line. A list item consumes
   // continuation columns measured from its parent (tabs use four-column stops).
   const containers: ('quote' | number)[] = [];
   const listMarker = /(?:[-+*]|\d{1,9}[.)])(?=[ \t])/y;
-  const fenceLine = /(`{3,}|~{3,})([^\r\n]*)(?:\r\n?|\n|$)/y;
   const skipLine = /[^\r\n]*(?:\r\n?|\n|$)/y;
   const syntax = /[\r\n*_]/g;
   const whitespace = /\s/;
@@ -115,19 +128,15 @@ export function exceedsPreviewBudget(source: string) {
   let openers = 0;
   let fence = '';
   let paragraph = false;
-  let pos = 0, column = 0;
-  const skipIndent = () => {
-    while (source[pos] === ' ' || source[pos] === '\t') {
-      column += source[pos++] === '\t' ? 4 - column % 4 : 1;
-    }
-  };
+  let pos = 0;
+  const prefix = new ContainerPrefix();
   while (pos < source.length) {
     const lineStart = pos;
     let base = 0, depth = 0;
-    column = 0;
-    skipIndent();
+    prefix.reset(source, pos);
     for (;;) {
       const container = containers[depth];
+      const { pos, column } = prefix;
       const indent = column - base;
       if (typeof container === 'number' && indent >= container) {
         base += container;
@@ -145,18 +154,12 @@ export function exceedsPreviewBudget(source: string) {
       if (blank || indent >= 4 || (fence && depth === containers.length)) break;
       if (quote) {
         containers[depth] = 'quote';
-        column++; pos++;
-        base = column + Number(source[pos] === ' ' || source[pos] === '\t');
-        skipIndent();
+        base = prefix.quoteBase();
       } else {
         listMarker.lastIndex = pos;
         const marker = listMarker.exec(source);
         if (!marker || (paragraph && /^\d/.test(marker[0]) && parseInt(marker[0], 10) !== 1)) break;
-        pos = listMarker.lastIndex;
-        column += marker[0].length;
-        const markerEnd = column;
-        skipIndent();
-        const content = column - markerEnd > 4 ? markerEnd + 1 : column;
+        const content = prefix.listBase(marker[0].length);
         containers[depth] = content - base;
         base = content;
       }
@@ -164,19 +167,19 @@ export function exceedsPreviewBudget(source: string) {
         openers = 0;
         paragraph = false;
       }
-      if (++depth > maxDepth) return true;
+      if (++depth > maxContainerDepth) return true;
     }
 
-    const indented = column - base >= 4;
+    pos = prefix.pos;
+    const indented = prefix.column - base >= 4;
     if (!indented && (source[pos] === '`' || source[pos] === '~')) {
-      fenceLine.lastIndex = pos;
-      const match = fenceLine.exec(source);
-      if (match && (fence || match[1][0] === '~' || !match[2].includes('`'))) {
+      const match = matchFence(source, pos);
+      if (match && (fence || validFenceOpening(match))) {
         if (!fence) fence = match[1];
         else if (match[1].startsWith(fence) && /^[ \t]*$/.test(match[2])) fence = '';
         paragraph = false;
         openers = 0;
-        pos = fenceLine.lastIndex;
+        pos += match[0].length;
         continue;
       }
     }

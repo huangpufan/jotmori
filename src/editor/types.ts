@@ -1,4 +1,5 @@
 import type { EditorState } from '../history';
+import { createI18n, type I18n } from '../i18n';
 import type { Token } from 'marked';
 
 export type Mark = (element: HTMLElement, start: number, end: number) => void;
@@ -19,12 +20,14 @@ export interface MarkdownEditorLabels {
   appendText: string;
 }
 
-export const defaultEditorLabels: MarkdownEditorLabels = {
-  externalLinkTooltip: 'Ctrl / ⌘ + 点击打开链接',
-  markdownBody: 'Markdown 正文，点击段落编辑',
-  copyCode: '复制代码',
-  copiedCode: '已复制代码',
-  copyFailed: '复制失败，点击重试',
-  editParagraph: '编辑此段',
-  appendText: '在文末输入',
-};
+export const editorLabels = (t: I18n['t']): MarkdownEditorLabels => ({
+  externalLinkTooltip: t('externalLinkTooltip'),
+  markdownBody: t('markdownBody'),
+  copyCode: t('copyCode'),
+  copiedCode: t('copiedCode'),
+  copyFailed: t('copyFailed'),
+  editParagraph: t('editParagraph'),
+  appendText: t('appendText'),
+});
+
+export const defaultEditorLabels: MarkdownEditorLabels = editorLabels(createI18n('zh-CN').t);
