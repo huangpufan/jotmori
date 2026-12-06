@@ -1,6 +1,12 @@
 # 验证记录 — 历史归档（冷读）
 
-本文件归档 `0.1.0`–`0.2.0-rc` 期间的发行验证记录；最新 `0.2.0` 全量验证见 [验证记录](verification.md)。
+本文件归档 `0.1.0`–`0.2.0` 早期批次的发行验证记录；最新 `0.2.0` 全量验证见 [验证记录](verification.md)。
+
+## 0.2.0 早期批次验证记录（2026-12-02，代码提交 `7859132`）
+
+生产安装包为 `artifacts/jotmori_0.2.0_x64-setup.exe`（**2,098,603 字节**，SHA-256 `c13960542325cd4293e47350154b438fcae961948bf40ddac90e989f981fcd03`，包内 `payload/jotmori.exe` SHA-256 `7300c50c4f43cbcd3c73352aca3a9a52f4f35ac022a0ebc3dc3f2b393876b99f`）。
+
+- `npm run check`（JS 313,589 B / 100,640 B gz，CSS 25,077 B / 5,973 B gz，`check:drift` 10/10，Vitest 23 文件 1,305/1,305，`notes-core` 79 passed / 2 ignored）、Windows `src-tauri` 33/33、`benchmark:feishu` 45/45（`run-teTeYp`）、`benchmark:markdown` 268/268（`run-YnuCSJ`，670/680 官方一致，T4 最慢 126.4 ms）与本机桌面静默升级（PID `37276`）均已通过。
 
 ## 0.2.0-rc 验证记录（2026-12-01）
 

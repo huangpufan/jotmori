@@ -1,0 +1,20 @@
+name: Feature request
+description: Suggest an improvement to a note-taking workflow.
+title: "[Feature] "
+body:
+  - type: textarea
+    id: workflow
+    attributes:
+      label: What are you trying to do?
+      description: Use an invented note to show today's steps and the outcome you want.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Jotmori version, Windows build and WebView2 version (if relevant)
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What have you tried?
+      description: Include any commands, settings or workarounds you checked.

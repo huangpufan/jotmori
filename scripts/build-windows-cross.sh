@@ -26,9 +26,19 @@ fi
 for required in cargo-xwin llvm-lib llvm-rc clang makensis; do
   command -v "$required" >/dev/null || { echo "Missing build prerequisite: $required" >&2; exit 1; }
 done
-if [[ "${FORCE_NPM_CI:-0}" == 1 || ! -f node_modules/.package-lock.json ]] ||
-   ! cmp -s package-lock.json node_modules/.package-lock.json; then
+# Cargo and the collector may run from different working directories.
+if [[ -n "${CARGO_TARGET_DIR:-}" && "$CARGO_TARGET_DIR" != /* ]]; then
+  export CARGO_TARGET_DIR="$PWD/$CARGO_TARGET_DIR"
+fi
+stamp=node_modules/.jotmori-lock.sha256
+lock_hash=$(sha256sum package-lock.json)
+node_version=$(node --version)
+npm_version=$(npm --version)
+fingerprint="$lock_hash $node_version $npm_version"
+if [[ "${FORCE_NPM_CI:-0}" == 1 || ! -f "$stamp" || "$(< "$stamp")" != "$fingerprint" ]]; then
+  rm -f "$stamp"
   npm ci
+  printf '%s\n' "$fingerprint" > "$stamp"
 fi
 npm run tauri -- build --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis -- --locked
 node scripts/collect-installer.mjs

@@ -1,0 +1,17 @@
+{
+    "version": "0.2.0",
+    "description": "Offline Markdown sticky notes for Windows 11",
+    "homepage": "https://github.com/huangpufan/jotmori",
+    "license": "MIT",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/huangpufan/jotmori/releases/download/v0.2.0/jotmori_0.2.0_x64-setup.exe#/jotmori.7z",
+            "hash": "87372402c8394eb7b0d0d9b2456ebd5b3d873b5c4a9ec501911413da7c5d1029"
+        }
+    },
+    "shortcuts": [
+        ["jotmori.exe", "Jotmori"]
+    ],
+    "notes": "Requires Microsoft Edge WebView2 Runtime.",
+    "##": "For each release, verify the tagged installer's SHA-256 and update version, url and hash together. Keep the .7z filename fragment so Scoop extracts the NSIS payload."
+}

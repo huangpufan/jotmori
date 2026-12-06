@@ -18,7 +18,7 @@ export function caseMinimums(extraSeeds = 0) {
     'transition-isolation.spec.ts': 1,
     'w1-editor-p0.spec.ts': 14,
     'w2a-editor.spec.ts': 17,
-    'v020-features.spec.ts': 5,
+    'v020-features.spec.ts': 15,
     'w2f3-maintenance.spec.ts': 6,
   };
 }
@@ -99,6 +99,7 @@ async function main() {
     for (const spec of suite.specs ?? []) {
       for (const test of spec.tests) {
         cases.push({ file: spec.file, title: [...parents, spec.title].join(' / '), outcome: test.status,
+          expectedStatus: test.expectedStatus,
           attempts: test.results.map(r => ({status: r.status, durationMs: r.duration,
             attachments: r.attachments.filter(a => a.path).map(a => relative(directory, a.path))})) });
       }
@@ -112,7 +113,8 @@ async function main() {
     parsed.suites.forEach(suite => collect(suite));
   } catch { /* A missing or incomplete runner report rejects the run. */ }
   const missing = Object.entries(minimumCases).filter(([file, min]) => cases.filter(c => c.file === file).length < min).map(([file]) => file);
-  const ok = result.status === 0 && !missing.length && stats?.expected === cases.length &&
+  const everyPassed = cases.every(c => c.expectedStatus === 'passed' && c.attempts.length === 1 && c.attempts[0].status === 'passed');
+  const ok = result.status === 0 && !missing.length && stats?.expected === cases.length && everyPassed &&
     stats.skipped === 0 && stats.flaky === 0 && stats.unexpected === 0;
   await writeFile(join(directory,'receipt.json'), JSON.stringify({started, finished:new Date().toISOString(), node:process.version,
     platform:process.platform, seeds:[...seeds], hashes, report:relative(directory,report), stats, minimumCases, missing, cases,

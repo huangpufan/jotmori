@@ -1,6 +1,7 @@
 import { readdir, copyFile, mkdir, readFile, writeFile, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-const folder = 'target/x86_64-pc-windows-msvc/release/bundle/nsis';
+import { join } from 'node:path';
+const folder = join(process.env.CARGO_TARGET_DIR || 'target', 'x86_64-pc-windows-msvc/release/bundle/nsis');
 const config = JSON.parse(await readFile('src-tauri/tauri.conf.json', 'utf8'));
 const expected = `${config.productName}_${config.version}_x64-setup.exe`;
 const installers = (await readdir(folder)).filter(name => name === expected);

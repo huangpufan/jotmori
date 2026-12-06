@@ -3,13 +3,36 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths-ignore: ["docs/**", "artifacts/**", "**.md", "LICENSE"]
   pull_request:
-    paths-ignore: ["docs/**", "artifacts/**", "**.md", "LICENSE"]
 permissions:
   contents: read
 jobs:
+  docs-drift:
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.scope.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node scripts/check-drift.mjs
+      - name: Select build checks
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          build=true
+          if [[ -n "$BASE" ]] && git diff --quiet --no-renames "$BASE" HEAD -- . \
+              ':(exclude)docs/**' ':(exclude)artifacts/**' ':(exclude)*.md' ':(exclude)LICENSE'; then
+            build=false
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
   quality:
+    needs: docs-drift
+    if: needs.docs-drift.outputs.build == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -24,6 +47,7 @@ jobs:
       - run: cargo clippy -p notes-core --all-targets -- -D warnings
       - run: npm ci
       - run: npm run check
+      - run: npm run typecheck:tests
       - run: npx playwright install --with-deps chromium
       - run: npm run benchmark:markdown
       - run: npm run benchmark:feishu
@@ -37,7 +61,7 @@ jobs:
           node-version: '24'
           cache: npm
       - name: Set up Rust
-        run: rustup toolchain install stable --profile minimal
+        run: rustup toolchain install stable --profile minimal --component clippy
       - uses: Swatinem/rust-cache@v2
       - name: Build and test
         shell: pwsh

@@ -19,3 +19,9 @@
 ## 同一个解析器得出两套分数
 
 编辑器将 Chromium 建树后的语义 DOM 与官方样本逐项比，外部 T1 对普通文本空白的归一化及 GFM 分母不同。当前差异及可移除条件由[Marked 差异清单](../src/editor/marked-fixes.md)维护。比较版本时还要区分解析结果与为局部编辑保留的阅读 DOM 分块。
+
+## `<dialog>` 异步 `close` 与生产打包许可声明
+
+HTML 规范中 `<dialog>.close()` 会同步将 `open` 置为 `false` 并**排队派发**异步 `close` 事件。若 JSDOM 测试桩仅改写 `open = false` 而不排队派发 `close`，就会漏检「更多菜单关闭 → 命令面板接管选区」这类跨弹窗竞态；菜单（`menuSnap`）与命令面板（`snap`）必须分离所有权，测试桩也应排队触发 `close`。[壳层加固回归](../tests/w4-shell-hardening.test.ts)
+
+Vite 7 默认 `esbuild.legalComments: 'none'` 会移除第三方 `@license` 注释。生产配置需保持 `esbuild: { legalComments: 'eof' }` 与输出 `banner`，并用 `vite.config.ts` 的 TypeScript `TypeChecker` 对 `MessageKey` 参数做密排整数索引，避免正则误改同名函数且确保产物保留 Marked、`@tauri-apps/api`、DOMPurify 与 `regenerator-runtime` 声明。[构建配置](../vite.config.ts)

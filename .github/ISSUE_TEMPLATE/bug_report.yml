@@ -1,0 +1,28 @@
+name: Bug report
+description: Report a reproducible problem using a synthetic note.
+title: "[Bug] "
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Jotmori version or commit
+      placeholder: v0.2.0
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Windows build and WebView2 runtime version
+      description: Enter “unknown” for a version you cannot find.
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: How can we reproduce it?
+      description: Start with a new note. Include invented text, exact actions, and what you expected and observed. Omit personal paths and data.
+    validations:
+      required: true
+  - type: textarea
+    id: checks
+    attributes:
+      label: What did you try?
+      description: Mention any checks or workarounds you tried.

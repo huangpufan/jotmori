@@ -53,5 +53,5 @@
 
 - **模块化拆分**：原单体 `src/markdown.ts` 拆分为 `src/editor/*`（`field-codec`、`render-tree`、`selection-bridge`、`caret-geometry`、`find-view`、`outline`、`wikilink`、`slash-menu`、`line-ops`、`table-edit`、`autopair`、`ergonomics`、`find-replace` 等），保留 `src/markdown-{offsets,quote}.ts` 兼容重导出。
 - **P0 缺陷与性能加固**：覆盖非文本/纯图片粘贴不毁选区、IME 取消、Markdown 阅读态首键零丢字、未改块 0ms 快速退出、单块局部增量更新、极深嵌套字面回退对结构化命令的保护。
-- **活体写作与知识组织**：支持任务清单点击、受限 `Ctrl+Click` 外部链接、Enter 智能续写与缩进、表格 `Tab`/`Shift+Tab`/`Ctrl+Enter`（跨行与增行）/`Alt+Enter`（格内 `<br>`）且保留裸 `Enter`/`Shift+Enter` 字面换行、`Alt+↑/↓` 行/子树移动、大纲跳转（`Ctrl+Shift+O`）、快切（`Ctrl+Tab`）、本地 `[[双链]]`、反向链接与 `#标签`、空行 `/` 快捷插入、有界正则/全词查找替换。
-- **规范一致性单向棘轮**：`tests/markdown-spec-conformance.spec.ts` 以 `parserDifferenceHTML` 精确锚定预期语义 HTML，CommonMark 0.31.2 + GFM 0.29 已推进至 **670/680 官方精确一致**（仅剩 10 项锚定例外，`scripts/check-drift.mjs` 强制上限 `<= 10`）。差异评估清单见 [Marked 差异清单](../src/editor/marked-fixes.md)。
+- **活体写作与知识组织**：支持任务清单点击、受限 `Ctrl+Click` 外部链接、Enter 智能续写与缩进、表格 `Tab`/`Shift+Tab`/`Ctrl+Enter`（跨行与增行）/`Alt+Enter`（格内 `<br>`）及列对齐轮换且保留裸 `Enter`/`Shift+Enter` 字面换行、`Alt+↑/↓` 行/子树移动、行内算式求值、`F1` 快捷键面板、大纲跳转（`Ctrl+Shift+O`）、快切（`Ctrl+Tab`）、本地 `[[双链]]`、反向链接与 `#标签`、空行 `/` 快捷插入、有界线性时间 PikeVM 正则/全词查找替换。
+- **规范一致性单向棘轮**：`tests/markdown-spec-conformance.spec.ts` 以 `parserDifferenceHTML` 精确锚定预期语义 HTML，CommonMark 0.31.2 + GFM 0.29 已推进至 **672/680 官方精确一致**（退役 `#174`/`#175`，仅剩 8 项锚定例外，`scripts/check-drift.mjs` 强制上限 `<= 8`）。差异评估清单见 [Marked 差异清单](../src/editor/marked-fixes.md)。
