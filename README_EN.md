@@ -35,4 +35,4 @@ The tagged release includes in-place Markdown editing, text and tag search, vers
 | Open the insert menu on an empty line | `/` |
 | Open the shortcut sheet | `F1` |
 
-[Architecture and data contracts](docs/architecture.md) · [Release notes](docs/release-notes.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT license](LICENSE)
+[Architecture and data contracts](docs/architecture.md) · [Rich-editor benchmark](docs/feishu-class-benchmark.md) · [Cross-engine benchmark (markdown-bench)](https://github.com/huangpufan/markdown-bench) · [Release notes](docs/release-notes.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT license](LICENSE)

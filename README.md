@@ -35,4 +35,4 @@ v0.2.0 支持 Markdown 局部编辑、按原文或标签搜索、历史版本对
 | 打开插入菜单（空行） | `/` |
 | 查看快捷键表 | `F1` |
 
-[架构与数据契约](docs/architecture.md) · [发布说明](docs/release-notes.md) · [贡献指南](CONTRIBUTING.md) · [安全政策](SECURITY.md) · [MIT 许可证](LICENSE)
+[架构与数据契约](docs/architecture.md) · [富文档交互基准](docs/feishu-class-benchmark.md) · [跨引擎独立基准 markdown-bench](https://github.com/huangpufan/markdown-bench) · [发布说明](docs/release-notes.md) · [贡献指南](CONTRIBUTING.md) · [安全政策](SECURITY.md) · [MIT 许可证](LICENSE)
