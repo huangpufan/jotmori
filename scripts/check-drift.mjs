@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { caseMinimums, checkSpecCoverage } from './benchmark-markdown.mjs';
@@ -38,18 +39,21 @@ for (const claim of fixes.matchAll(/(\d+) remaining (?:exceptions|differences)/g
 const specs = await checkSpecCoverage(caseMinimums());
 console.log(`Versions match at ${version}. Parser exceptions: ${count}/8. Benchmark specs covered: ${specs}.`);
 const repoRoot = new URL('../', import.meta.url);
-const git = args => spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8' });
-const reviewed = (await read('SSOT/README.md')).match(/^reviewed_through:\s*([0-9a-f]+)$/m)?.[1];
-const head = git(['rev-parse', 'HEAD']).stdout?.trim();
-if (head) {
-  const isAncestor = reviewed && git(['merge-base', '--is-ancestor', reviewed, 'HEAD']).status === 0;
-  if (!isAncestor) {
-    console.warn(`Warning: SSOT reviewed_through=${reviewed || 'missing'} is not an ancestor of HEAD=${head}`);
-  } else if (!head.startsWith(reviewed)) {
-    const changed = git(['diff', '--name-only', reviewed, 'HEAD']).stdout?.trim().split('\n').filter(Boolean) ?? [];
-    const nonMarker = changed.filter(f => f !== 'SSOT/README.md');
-    if (nonMarker.length) {
-      console.warn(`Warning: SSOT reviewed_through=${reviewed} precedes non-marker changes (${nonMarker.length} files) up to HEAD=${head}`);
+const ssotReadmeUrl = new URL('../SSOT/README.md', import.meta.url);
+if (existsSync(ssotReadmeUrl)) {
+  const git = args => spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8' });
+  const reviewed = (await read('SSOT/README.md')).match(/^reviewed_through:\s*([0-9a-f]+)$/m)?.[1];
+  const head = git(['rev-parse', 'HEAD']).stdout?.trim();
+  if (head) {
+    const isAncestor = reviewed && git(['merge-base', '--is-ancestor', reviewed, 'HEAD']).status === 0;
+    if (!isAncestor) {
+      console.warn(`Warning: SSOT reviewed_through=${reviewed || 'missing'} is not an ancestor of HEAD=${head}`);
+    } else if (!head.startsWith(reviewed)) {
+      const changed = git(['diff', '--name-only', reviewed, 'HEAD']).stdout?.trim().split('\n').filter(Boolean) ?? [];
+      const nonMarker = changed.filter(f => f !== 'SSOT/README.md');
+      if (nonMarker.length) {
+        console.warn(`Warning: SSOT reviewed_through=${reviewed} precedes non-marker changes (${nonMarker.length} files) up to HEAD=${head}`);
+      }
     }
   }
 }

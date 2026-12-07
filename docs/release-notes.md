@@ -37,7 +37,7 @@ Jotmori · 随手记是一款安静、离线的 Windows 11 x64 原生便签（�
 | `npm run benchmark:markdown` | 12 spec / 189 用例 | **16 spec / 223 用例（0 失败 / 0 跳过 / 0 重试）** | 全绿 |
 | CommonMark 0.31.2 + GFM 0.29 | 680/680（646 官方精确） | **680/680（646 官方精确，34 差异精确锚定棘轮，0 新增）** | 全绿 |
 
-详细回执、真实 `v0.1.3` 回滚核验与仍受环境限制的实机项见 [验证记录](verification.md) 与 [Windows 11 实机验收](windows-acceptance.md)。
+详细回执、真实 `v0.1.3` 回滚核验与仍受环境限制的实机项见 验证记录 与 [Windows 11 实机验收](windows-acceptance.md)。
 
 ## 候选产物与校验
 

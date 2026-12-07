@@ -1,4 +1,0 @@
-interface:
-  display_name: "SSOT Doctor"
-  short_description: "Check, review, or catch up SSOT"
-  default_prompt: "Use $ssot-doctor to review the selected context against its evidence, report corrections, or apply an explicitly scoped repair or catch-up."

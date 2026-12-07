@@ -1,6 +1,6 @@
 # Markdown 编辑状态检查
 
-> 历史基准与早期实机记录（0.1.0–0.1.3）已归档至 [历史记录（冷读）](markdown-editor-audit-history.md)；当前交互契约同步维护于[架构与数据契约](architecture.md#markdown-阅读与局部编辑)。
+> 历史基准与早期实机记录（0.1.0–0.1.3）当前交互契约同步维护于[架构与数据契约](architecture.md#markdown-阅读与局部编辑)。
 
 ## 用户结果与责任边界
 

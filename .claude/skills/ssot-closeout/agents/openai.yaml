@@ -1,4 +1,0 @@
-interface:
-  display_name: "SSOT Closeout"
-  short_description: "Capture choices, pitfalls, handoffs and reconcile live drift"
-  default_prompt: "Use $ssot-closeout immediately for settled decisions, corrections, rejections or verified pitfalls/better practices (including mid-session or in linked spaces), requested handoffs, and before finishing a substantive batch."

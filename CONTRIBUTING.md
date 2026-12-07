@@ -21,7 +21,7 @@ npm run benchmark:markdown
 npm run benchmark:feishu
 ```
 
-On Windows, use the MSVC Rust toolchain, Visual Studio C++ Build Tools, a Windows SDK and WebView2. Run `cargo clippy -p jotmori --all-targets --locked -- -D warnings` for desktop changes. On Linux or WSL, cross-build the x64 NSIS installer with `bash scripts/build-windows-cross.sh` after setting up cargo-xwin, LLVM, Clang, NSIS and host tray libraries. The script writes the installer and checksum under `artifacts/`. Set `FORCE_NPM_CI=1` for a fresh dependency install. [Build workflow](.github/workflows/windows.yml) · [Windows build procedure](SSOT/process.md)
+On Windows, use the MSVC Rust toolchain, Visual Studio C++ Build Tools, a Windows SDK and WebView2. Run `cargo clippy -p jotmori --all-targets --locked -- -D warnings` for desktop changes. On Linux or WSL, cross-build the x64 NSIS installer with `bash scripts/build-windows-cross.sh` after setting up cargo-xwin, LLVM, Clang, NSIS and host tray libraries. The script writes the installer and checksum under `artifacts/`. Set `FORCE_NPM_CI=1` for a fresh dependency install. [Build workflow](.github/workflows/windows.yml)
 
 ## Report or fix a bug
 
